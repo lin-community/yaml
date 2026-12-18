@@ -1,0 +1,752 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.json
+import std.strings
+import std.testing
+
+fun MustParse(t: ^testing.Test, src: String) -> Value {
+	match Parse(src) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected Parse error: " + e)
+			.Null
+		}
+	}
+}
+
+fun MustParseAll(t: ^testing.Test, src: String) -> List[Value] {
+	match ParseAll(src) {
+		.Ok(docs) => docs
+		.Err(e) => {
+			t.Fail("unexpected ParseAll error: " + e)
+			[]
+		}
+	}
+}
+
+fun ExpectParseErrLine(t: ^testing.Test, src: String, expectedLine: I64, label: String) {
+	match Parse(src) {
+		.Ok(_) => t.Fail("expected Parse error for " + label)
+		.Err(e) => {
+			let needle = "line " + expectedLine.ToString() + ":"
+			t.Assert(e.Contains(needle), label + ": expected '" + needle + "' in error '" + e + "'")
+		}
+	}
+}
+
+@Test
+fun TestYaml12CoreSchemaScalars(t: ^testing.Test) {
+	let src = """
+		# Null forms in YAML 1.2 Core Schema
+		null_lower: null
+		null_title: Null
+		null_upper: NULL
+		null_tilde: ~
+		null_empty:
+
+		# Strict YAML 1.2 Booleans
+		bool_t1: true
+		bool_t2: True
+		bool_t3: TRUE
+		bool_f1: false
+		bool_f2: False
+		bool_f3: FALSE
+
+		# YAML 1.1 traps MUST remain Strings in YAML 1.2!
+		trap_yes1: yes
+		trap_yes2: Yes
+		trap_yes3: YES
+		trap_no1: no
+		trap_no2: No
+		trap_no3: NO
+		trap_on1: on
+		trap_on2: On
+		trap_on3: ON
+		trap_off1: off
+		trap_off2: Off
+		trap_off3: OFF
+		trap_y: y
+		trap_n: n
+		trap_mixed_null: nUlL
+
+		# Integers: decimal, hex, octal
+		int_pos: 42
+		int_plus: +99
+		int_neg: -17
+		int_zero: 0
+		int_leading_zero_dec: 052
+		int_hex: 0x2A
+		int_hex_lower: 0xff
+		int_oct: 0o52
+		int_max: 9223372036854775807
+		int_min: -9223372036854775808
+		int_overflow_as_str: 99999999999999999999999999999
+
+		# Floats & non-float strings
+		flt_pi: 3.14
+		flt_sci: -1.5e-3
+		flt_sci_pos: +2.5E+2
+		flt_lead_dot: .5
+		flt_neg_dot: -.5
+		flt_trail_dot: 12.
+		flt_exp_only: 1e6
+		flt_inf1: .inf
+		flt_inf2: .Inf
+		flt_inf3: +.INF
+		flt_ninf1: -.inf
+		flt_ninf2: -.Inf
+		flt_nan1: .nan
+		flt_nan2: .NaN
+		flt_nan3: .NAN
+		str_bare_inf: inf
+		str_bare_nan: nan
+		str_semver: 0.1.0
+		str_date: 2026-12-18
+		str_dot: .
+
+		# Explicit YAML 1.2 Core Tags
+		tag_str_int: !!str 42
+		tag_str_bool: ! true
+		tag_int_quoted: !!int "0x2A"
+		tag_flt_int: !!float 7
+		tag_bool_quoted: !!bool "TRUE"
+		tag_null_quoted: !!null "~"
+		"""
+	let doc = MustParse(t, src)
+	t.Equal(doc.TypeName(), "map")
+
+	// Nulls
+	t.Assert(match doc.GetPath("null_lower") {
+		.Some(v) => v.IsNull()
+		.None => false
+	})
+	t.Assert(match doc.GetPath("null_title") {
+		.Some(v) => v.IsNull()
+		.None => false
+	})
+	t.Assert(match doc.GetPath("null_upper") {
+		.Some(v) => v.IsNull()
+		.None => false
+	})
+	t.Assert(match doc.GetPath("null_tilde") {
+		.Some(v) => v.IsNull()
+		.None => false
+	})
+	t.Assert(match doc.GetPath("null_empty") {
+		.Some(v) => v.IsNull()
+		.None => false
+	})
+
+	// Booleans
+	t.Equal(doc.GetBoolOr("bool_t1", false), true)
+	t.Equal(doc.GetBoolOr("bool_t2", false), true)
+	t.Equal(doc.GetBoolOr("bool_t3", false), true)
+	t.Equal(doc.GetBoolOr("bool_f1", true), false)
+	t.Equal(doc.GetBoolOr("bool_f2", true), false)
+	t.Equal(doc.GetBoolOr("bool_f3", true), false)
+
+	// YAML 1.1 boolean/null traps stay Strings
+	t.Equal(doc.GetStringOr("trap_yes1", ""), "yes")
+	t.Equal(doc.GetStringOr("trap_yes2", ""), "Yes")
+	t.Equal(doc.GetStringOr("trap_yes3", ""), "YES")
+	t.Equal(doc.GetStringOr("trap_no1", ""), "no")
+	t.Equal(doc.GetStringOr("trap_no2", ""), "No")
+	t.Equal(doc.GetStringOr("trap_no3", ""), "NO")
+	t.Equal(doc.GetStringOr("trap_on1", ""), "on")
+	t.Equal(doc.GetStringOr("trap_on2", ""), "On")
+	t.Equal(doc.GetStringOr("trap_on3", ""), "ON")
+	t.Equal(doc.GetStringOr("trap_off1", ""), "off")
+	t.Equal(doc.GetStringOr("trap_off2", ""), "Off")
+	t.Equal(doc.GetStringOr("trap_off3", ""), "OFF")
+	t.Equal(doc.GetStringOr("trap_y", ""), "y")
+	t.Equal(doc.GetStringOr("trap_n", ""), "n")
+	t.Equal(doc.GetStringOr("trap_mixed_null", ""), "nUlL")
+	t.Assert(doc.GetBool("trap_yes1") == .None)
+	t.Assert(doc.GetBool("trap_no1") == .None)
+
+	// Integers
+	t.Equal(doc.GetIntOr("int_pos", 0), 42)
+	t.Equal(doc.GetIntOr("int_plus", 0), 99)
+	t.Equal(doc.GetIntOr("int_neg", 0), -17)
+	t.Equal(doc.GetIntOr("int_zero", -1), 0)
+	t.Equal(doc.GetIntOr("int_leading_zero_dec", 0), 52)
+	t.Equal(doc.GetIntOr("int_hex", 0), 42)
+	t.Equal(doc.GetIntOr("int_hex_lower", 0), 255)
+	t.Equal(doc.GetIntOr("int_oct", 0), 42)
+	t.Equal(doc.GetIntOr("int_max", 0), 9223372036854775807)
+	t.Equal(doc.GetIntOr("int_min", 0), -9223372036854775807 - 1)
+	t.Equal(doc.GetStringOr("int_overflow_as_str", ""), "99999999999999999999999999999")
+
+	// Floats
+	let pi = doc.GetFloatOr("flt_pi", 0.0)
+	t.Assert(pi > 3.1399 && pi < 3.1401, "expected ~3.14")
+	let sci = doc.GetFloatOr("flt_sci", 0.0)
+	t.Assert(sci > -0.00151 && sci < -0.00149, "expected -1.5e-3")
+	t.Equal(doc.GetFloatOr("flt_sci_pos", 0.0), 250.0)
+	t.Equal(doc.GetFloatOr("flt_lead_dot", 0.0), 0.5)
+	t.Equal(doc.GetFloatOr("flt_neg_dot", 0.0), -0.5)
+	t.Equal(doc.GetFloatOr("flt_trail_dot", 0.0), 12.0)
+	t.Equal(doc.GetFloatOr("flt_exp_only", 0.0), 1000000.0)
+
+	let posInf = 1.0 / 0.0
+	let negInf = -1.0 / 0.0
+	t.Equal(doc.GetFloatOr("flt_inf1", 0.0), posInf)
+	t.Equal(doc.GetFloatOr("flt_inf2", 0.0), posInf)
+	t.Equal(doc.GetFloatOr("flt_inf3", 0.0), posInf)
+	t.Equal(doc.GetFloatOr("flt_ninf1", 0.0), negInf)
+	t.Equal(doc.GetFloatOr("flt_ninf2", 0.0), negInf)
+	let nan1 = doc.GetFloatOr("flt_nan1", 0.0)
+	let nan2 = doc.GetFloatOr("flt_nan2", 0.0)
+	let nan3 = doc.GetFloatOr("flt_nan3", 0.0)
+	t.Assert(nan1 != nan1 && nan2 != nan2 && nan3 != nan3, "expected IEEE-754 NaN")
+
+	t.Equal(doc.GetStringOr("str_bare_inf", ""), "inf")
+	t.Equal(doc.GetStringOr("str_bare_nan", ""), "nan")
+	t.Equal(doc.GetStringOr("str_semver", ""), "0.1.0")
+	t.Equal(doc.GetStringOr("str_date", ""), "2026-12-18")
+	t.Equal(doc.GetStringOr("str_dot", ""), ".")
+
+	// Explicit tags
+	t.Equal(doc.GetStringOr("tag_str_int", ""), "42")
+	t.Equal(doc.GetStringOr("tag_str_bool", ""), "true")
+	t.Equal(doc.GetIntOr("tag_int_quoted", 0), 42)
+	t.Equal(doc.GetFloatOr("tag_flt_int", 0.0), 7.0)
+	t.Equal(doc.GetBoolOr("tag_bool_quoted", false), true)
+	t.Assert(match doc.GetPath("tag_null_quoted") {
+		.Some(v) => v.IsNull()
+		.None => false
+	})
+}
+
+@Test
+fun TestKubernetesMultiDocumentStreamAndQueries(t: ^testing.Test) {
+	let k8s = """
+		%YAML 1.2
+		---
+		apiVersion: apps/v1
+		kind: Deployment
+		metadata:
+		  name: lin-gateway
+		  annotations:
+		    "kubernetes.io/ingress.class": nginx
+		    "prometheus.io/scrape": "true"
+		spec:
+		  replicas: 3
+		  template:
+		    spec:
+		      # Indentless block sequence under a mapping key!
+		      containers:
+		      - name: gateway
+		        image: ghcr.io/lin-community/gateway:0.1.0
+		        ports:
+		        - containerPort: 8080
+		          protocol: TCP
+		        - containerPort: 8443
+		          protocol: TCP
+		        env:
+		          - name: LOG_LEVEL
+		            value: info
+		          - name: UPSTREAM_URL
+		            value: https://api.internal:9443/v1#health # trailing comment after URL with #fragment!
+		        command: ["/bin/gateway", "--config", "/etc/gateway/config.yaml"]
+		      restartPolicy: Always
+		---
+		apiVersion: v1
+		kind: Service
+		metadata:
+		  name: lin-gateway-svc
+		spec:
+		  type: ClusterIP
+		  ports:
+		    - name: http
+		      port: 80
+		      targetPort: 8080
+		...
+		"""
+	let docs = MustParseAll(t, k8s)
+	t.Equal(docs.Len(), 2)
+
+	let deploy = docs[0]
+	t.Equal(GetStringOr(deploy, "apiVersion", ""), "apps/v1")
+	t.Equal(GetStringOr(deploy, "kind", ""), "Deployment")
+	t.Equal(GetStringOr(deploy, "metadata.name", ""), "lin-gateway")
+	t.Equal(GetStringOr(deploy, "metadata.annotations.\"kubernetes.io/ingress.class\"", ""), "nginx")
+	t.Equal(GetStringOr(deploy, "metadata.annotations.\"prometheus.io/scrape\"", ""), "true")
+	t.Equal(GetIntOr(deploy, "spec.replicas", 0), 3)
+
+	// Path queries across indentless sequences and compact sequence-of-maps
+	t.Equal(deploy.GetStringOr("spec.template.spec.containers.0.name", ""), "gateway")
+	t.Equal(deploy.GetStringOr("spec.template.spec.containers.0.image", ""), "ghcr.io/lin-community/gateway:0.1.0")
+	t.Equal(deploy.GetIntOr("spec.template.spec.containers.0.ports.0.containerPort", 0), 8080)
+	t.Equal(deploy.GetIntOr("spec.template.spec.containers.0.ports.1.containerPort", 0), 8443)
+	t.Equal(deploy.GetStringOr("spec.template.spec.containers.0.env.1.value", ""), "https://api.internal:9443/v1#health")
+	t.Equal(deploy.GetStringOr("spec.template.spec.containers.0.command.1", ""), "--config")
+	t.Equal(deploy.GetStringOr("spec.template.spec.restartPolicy", ""), "Always")
+
+	let ports: List[Value] = match GetSeq(deploy, "spec.template.spec.containers.0.ports") {
+		.Some(xs) => xs
+		.None => {
+			t.Fail("expected ports sequence")
+			[]
+		}
+	}
+	t.Equal(ports.Len(), 2)
+
+	let metaMap: Map[String, Value] = match GetMap(deploy, "metadata") {
+		.Some(m) => m
+		.None => {
+			t.Fail("expected metadata map")
+			[:]
+		}
+	}
+	t.Assert(metaMap.Has("annotations"))
+
+	let svc = docs[1]
+	t.Equal(svc.GetStringOr("kind", ""), "Service")
+	t.Equal(svc.GetIntOr("spec.ports.0.port", 0), 80)
+	t.Equal(svc.GetIntOr("spec.ports.0.targetPort", 0), 8080)
+
+	// Empty stream vs explicit empty document
+	let emptyDocs = MustParseAll(t, "# only comment\n   \n")
+	t.Equal(emptyDocs.Len(), 0)
+	t.Assert(MustParse(t, "# only comment\n").IsNull())
+
+	let explicitEmpty = MustParseAll(t, "---\n...\n")
+	t.Equal(explicitEmpty.Len(), 1)
+	t.Assert(explicitEmpty[0].IsNull())
+}
+
+@Test
+fun TestGitHubActionsWorkflowAndMultilinePlain(t: ^testing.Test) {
+	let workflow = """
+		name: CI
+		on:
+		  push:
+		    branches: [main, release/*]
+		  pull_request:
+
+		jobs:
+		  test:
+		    runs-on: ubuntu-latest
+		    if: github.event_name == 'push' ||
+		      github.event_name == 'pull_request'
+		    strategy:
+		      matrix:
+		        pair:
+		          - - linux
+		            - x86_64
+		          - - macos
+		            - aarch64
+		    steps:
+		      - uses: actions/checkout@v4
+		      - name: Run Lin verification
+		        run: |
+		          #!/usr/bin/env bash
+		          set -euo pipefail
+		          # Verify formatting and tests
+		          lin check
+		          lin test --no-cache -v
+		      - name: Summary note
+		        run: >-
+		          echo "Build succeeded"
+		          for all targets!
+		"""
+	let doc = MustParse(t, workflow)
+	// Verify `on` key stays string "on" (not YAML 1.1 boolean true!)
+	t.Assert(doc.Has("on"))
+	t.Equal(doc.GetStringOr("on.push.branches.0", ""), "main")
+	t.Equal(doc.GetStringOr("on.push.branches.1", ""), "release/*")
+	t.Assert(match doc.GetPath("on.pull_request") {
+		.Some(v) => v.IsNull()
+		.None => false
+	})
+
+	t.Equal(doc.GetStringOr("jobs.test.if", ""), "github.event_name == 'push' || github.event_name == 'pull_request'")
+	t.Equal(doc.GetStringOr("jobs.test.strategy.matrix.pair.0.0", ""), "linux")
+	t.Equal(doc.GetStringOr("jobs.test.strategy.matrix.pair.0.1", ""), "x86_64")
+	t.Equal(doc.GetStringOr("jobs.test.strategy.matrix.pair.1.0", ""), "macos")
+	t.Equal(doc.GetStringOr("jobs.test.strategy.matrix.pair.1.1", ""), "aarch64")
+
+	let expectedScript = "#!/usr/bin/env bash\nset -euo pipefail\n# Verify formatting and tests\nlin check\nlin test --no-cache -v\n"
+	t.Equal(doc.GetStringOr("jobs.test.steps.1.run", ""), expectedScript)
+	t.Equal(doc.GetStringOr("jobs.test.steps.2.run", ""), "echo \"Build succeeded\" for all targets!")
+}
+
+@Test
+fun TestAnchorsAliasesAndMergeKeys(t: ^testing.Test) {
+	let compose = """
+		x-base: &default
+		  image: postgres:16-alpine
+		  restart: unless-stopped
+		  timeout: 30
+
+		x-observability: &obs
+		  timeout: 99
+		  metrics: true
+
+		services:
+		  primary_db:
+		    # Explicit key BEFORE merge key must still win over *default!
+		    timeout: 10
+		    <<: *default
+		    ports: &db_ports
+		      - "5432:5432"
+
+		  replica_db:
+		    # Sequence merge: *default has higher priority than *obs, explicit overrides both
+		    <<: [*default, *obs]
+		    image: postgres:16-replica
+		    ports: *db_ports
+
+		  flow_merged: { <<: *default, timeout: 5 }
+
+		  literal_chevron:
+		    "<<": not-a-merge
+		"""
+	let doc = MustParse(t, compose)
+	t.Equal(doc.GetStringOr("services.primary_db.image", ""), "postgres:16-alpine")
+	t.Equal(doc.GetStringOr("services.primary_db.restart", ""), "unless-stopped")
+	t.Equal(doc.GetIntOr("services.primary_db.timeout", 0), 10)
+	t.Equal(doc.GetStringOr("services.primary_db.ports.0", ""), "5432:5432")
+
+	t.Equal(doc.GetStringOr("services.replica_db.image", ""), "postgres:16-replica")
+	t.Equal(doc.GetStringOr("services.replica_db.restart", ""), "unless-stopped")
+	t.Equal(doc.GetIntOr("services.replica_db.timeout", 0), 30)
+	t.Equal(doc.GetBoolOr("services.replica_db.metrics", false), true)
+	t.Equal(doc.GetStringOr("services.replica_db.ports.0", ""), "5432:5432")
+
+	t.Equal(doc.GetStringOr("services.flow_merged.image", ""), "postgres:16-alpine")
+	t.Equal(doc.GetIntOr("services.flow_merged.timeout", 0), 5)
+	t.Equal(doc.GetStringOr("services.literal_chevron.\"<<\"", ""), "not-a-merge")
+}
+
+@Test
+fun TestQuotedStringsEscapesAndBom(t: ^testing.Test) {
+	let bom = "﻿"
+	let src = bom + "single: 'it''s literal \\n \\t ''quoted'''\r\n" + "single_empty: ''\r\n" + "double: \"escapes \\n \\t \\\" \\\\ \\/ \\u0041 \\x42 \\U0001F680 \\uD83D\\uDE80\"\r\n" + "double_cont: \"hello \\\r\n    world\"\r\n" + "single_fold: 'first line  \n  second line\n\n  after blank'\n" + "'quoted: key': \"quoted: val\"\n"
+	let doc = MustParse(t, src)
+	t.Equal(doc.GetStringOr("single", ""), "it's literal \\n \\t 'quoted'")
+	t.Equal(doc.GetStringOr("single_empty", "nonempty"), "")
+	t.Equal(doc.GetStringOr("double", ""), "escapes \n \t \" \\ / A B 🚀 🚀")
+	t.Equal(doc.GetStringOr("double_cont", ""), "hello world")
+	t.Equal(doc.GetStringOr("single_fold", ""), "first line second line\nafter blank")
+	t.Equal(doc.GetStringOr("'quoted: key'", ""), "quoted: val")
+}
+
+@Test
+fun TestBlockScalarsChompingAndExplicitIndent(t: ^testing.Test) {
+	let src = """
+		lit_clip: |
+		  line 1
+		  line 2
+
+
+		lit_strip: |-
+		  line 1
+		  line 2
+
+
+		lit_keep: |+
+		  line 1
+		  line 2
+
+		lit_indent2: |2
+		    two leading spaces
+		  zero leading spaces
+		fold_clip: >
+		  paragraph one
+		  continues here
+
+		    indented code 1
+		    indented code 2
+
+		  paragraph two
+
+		fold_strip: >-
+		  folded
+		  without newline
+		empty_clip: |
+
+
+		empty_keep: |+
+
+
+		next_key: ok
+		"""
+	let doc = MustParse(t, src)
+	t.Equal(doc.GetStringOr("lit_clip", ""), "line 1\nline 2\n")
+	t.Equal(doc.GetStringOr("lit_strip", ""), "line 1\nline 2")
+	t.Equal(doc.GetStringOr("lit_keep", ""), "line 1\nline 2\n\n")
+	t.Equal(doc.GetStringOr("lit_indent2", ""), "  two leading spaces\nzero leading spaces\n")
+	t.Equal(doc.GetStringOr("fold_clip", ""), "paragraph one continues here\n\n  indented code 1\n  indented code 2\n\nparagraph two\n")
+	t.Equal(doc.GetStringOr("fold_strip", ""), "folded without newline")
+	t.Equal(doc.GetStringOr("empty_clip", "x"), "")
+	t.Equal(doc.GetStringOr("empty_keep", ""), "\n\n")
+	t.Equal(doc.GetStringOr("next_key", ""), "ok")
+}
+
+@Test
+fun TestFlowCollectionsAndJsonSuperset(t: ^testing.Test) {
+	let flowSrc = """
+		seq: [1, "two", {a: 3, b: [true, ~]}, http://localhost:8080/api#v1, ]
+		pairs: [first: 1, second: 2]
+		flow_map: {
+		  host: localhost, # inline comment
+		  port: 8080,
+		}
+		"""
+	let doc = MustParse(t, flowSrc)
+	t.Equal(doc.GetIntOr("seq.0", 0), 1)
+	t.Equal(doc.GetStringOr("seq.1", ""), "two")
+	t.Equal(doc.GetIntOr("seq.2.a", 0), 3)
+	t.Equal(doc.GetBoolOr("seq.2.b.0", false), true)
+	t.Assert(match doc.GetPath("seq.2.b.1") {
+		.Some(v) => v.IsNull()
+		.None => false
+	})
+	t.Equal(doc.GetStringOr("seq.3", ""), "http://localhost:8080/api#v1")
+	t.Equal(doc.GetIntOr("pairs.0.first", 0), 1)
+	t.Equal(doc.GetIntOr("pairs.1.second", 0), 2)
+	t.Equal(doc.GetStringOr("flow_map.host", ""), "localhost")
+	t.Equal(doc.GetIntOr("flow_map.port", 0), 8080)
+
+	// Valid JSON (both compact and tab-indented!) MUST parse cleanly via yaml.Parse (YAML 1.2 JSON superset)
+	let jsonDoc = """
+		{
+			"service":"auth",
+			"port":9000,
+			"ratio":0.875,
+			"enabled":true,
+			"nothing":null,
+			"tags":["jwt","oauth2"]
+		}
+		"""
+	let parsedJson = MustParse(t, jsonDoc)
+	t.Equal(parsedJson.GetStringOr("service", ""), "auth")
+	t.Equal(parsedJson.GetIntOr("port", 0), 9000)
+	t.Equal(parsedJson.GetFloatOr("ratio", 0.0), 0.875)
+	t.Equal(parsedJson.GetBoolOr("enabled", false), true)
+	t.Assert(match parsedJson.GetPath("nothing") {
+		.Some(v) => v.IsNull()
+		.None => false
+	})
+	t.Equal(parsedJson.GetStringOr("tags.1", ""), "oauth2")
+}
+
+@Test
+fun TestJsonBridgeStdJsonAndStrictRfc8259(t: ^testing.Test) {
+	let yamlSrc = """
+		app: lin-yaml
+		port: 8080
+		active: true
+		empty: ~
+		pi: 3.14
+		items:
+		  - alpha
+		  - beta
+		"""
+	let val = MustParse(t, yamlSrc)
+
+	// Bridge to std.json.JsonValue and back
+	let jv = ToJsonValue(val)
+	match *jv.Get("app") {
+		.Str(s) => t.Equal(s, "lin-yaml")
+		_ => t.Fail("expected JsonValue.Str for app")
+	}
+	match *jv.Get("port") {
+		.Int(n) => t.Equal(n, 8080)
+		_ => t.Fail("expected JsonValue.Int for port")
+	}
+	let roundFromJv = FromJsonValue(jv)
+	t.Equal(roundFromJv.GetStringOr("app", ""), "lin-yaml")
+	t.Equal(roundFromJv.GetIntOr("port", 0), 8080)
+	t.Equal(roundFromJv.GetStringOr("items.1", ""), "beta")
+
+	// ToJson & FromJson full round-trip (including Float!)
+	let jsonText = ToJson(val)
+	t.Assert(jsonText.Contains("\"pi\":3.14"), "expected numeric float 3.14 in ToJson output: " + jsonText)
+	let fromJsonVal: Value = match FromJson(jsonText) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected FromJson error: " + e)
+			Value.Null
+		}
+	}
+	t.Assert(fromJsonVal.Equals(val), "FromJson(ToJson(val)) must equal original Value including Float")
+
+	// Strict RFC 8259 rejections in FromJson
+	t.Assert(match FromJson("{\"a\": 1,}") {
+		.Ok(_) => false
+		.Err(_) => true
+	})
+	t.Assert(match FromJson("{'a': 1}") {
+		.Ok(_) => false
+		.Err(_) => true
+	})
+	t.Assert(match FromJson("{\"a\": 01}") {
+		.Ok(_) => false
+		.Err(_) => true
+	})
+	t.Assert(match FromJson("{\"a\": 1} trailing") {
+		.Ok(_) => false
+		.Err(_) => true
+	})
+}
+
+@Test
+fun TestFormatSerializerRoundTrip(t: ^testing.Test) {
+	let tricky = """
+		empty_str: ""
+		empty_seq: []
+		empty_map: {}
+		null_val: ~
+		bool_str: "true"
+		null_str: "null"
+		tilde_str: "~"
+		num_str: "42"
+		float_str: "3.14"
+		inf_val: .inf
+		ninf_val: -.inf
+		nan_val: .nan
+		yes_plain: yes
+		no_plain: no
+		colon_str: "host: 8080"
+		hash_str: "color #fff"
+		"<<" : "literal merge key"
+		script_clip: |
+		  echo one
+		  echo two
+		script_strip: |-
+		  line a
+		  line b
+		services:
+		  - name: web
+		    ports:
+		      - 80
+		      - 443
+		  - name: worker
+		    ports: []
+		matrix:
+		  - - 1
+		    - 2
+		  - - 3
+		    - 4
+		"""
+	let doc = MustParse(t, tricky)
+	let formatted = Format(doc)
+	let reparsed = MustParse(t, formatted)
+	t.Assert(reparsed.Equals(doc), "Parse(Format(doc)) must round-trip all scalar & collection edge cases identically;\nFormatted:\n" + formatted)
+
+	// Multi-document FormatAll -> ParseAll round-trip
+	let extraSeq: List[Value] = [.Int(1), .Str("two"), .Null]
+	let multiDocs: List[Value] = [doc, .Seq(extraSeq)]
+	let formattedAll = FormatAll(multiDocs)
+	let reparsedAll = MustParseAll(t, formattedAll)
+	t.Equal(reparsedAll.Len(), 2)
+	t.Assert(reparsedAll[0].Equals(doc))
+	t.Assert(reparsedAll[1].Equals(multiDocs[1]))
+}
+
+@Test
+fun TestTabIndentationAndSyntaxErrors(t: ^testing.Test) {
+	// Tab indentation errors with exact 1-based line numbers
+	ExpectParseErrLine(t, "\tkey: 1\n", 1, "root leading tab")
+	ExpectParseErrLine(t, "parent:\n\tchild: 1\n", 2, "nested mapping tab")
+	ExpectParseErrLine(t, "parent:\n  \tchild: 1\n", 2, "spaces then tab")
+	ExpectParseErrLine(t, "items:\n\t- a\n", 2, "sequence tab")
+	ExpectParseErrLine(t, "script: |\n\techo hi\n", 2, "block scalar tab")
+	ExpectParseErrLine(t, "-\tname: foo\n  port: 80\n", 1, "tab after sequence dash")
+
+	// Other syntax diagnostics with exact line numbers
+	ExpectParseErrLine(t, "a: 1\n  b: 2\n", 2, "unexpected mapping indentation")
+	ExpectParseErrLine(t, "parent:\n  a: 1\n  - stray\n", 3, "stray sequence in mapping")
+	ExpectParseErrLine(t, "a: \"unterminated\n", 1, "unterminated double quote")
+	ExpectParseErrLine(t, "a: 'unterminated\n", 1, "unterminated single quote")
+	ExpectParseErrLine(t, "a: [1, 2\n", 1, "unterminated flow seq")
+	ExpectParseErrLine(t, "a: {x: 1\n", 1, "unterminated flow map")
+	ExpectParseErrLine(t, "a: *missing\n", 1, "unknown alias")
+	ExpectParseErrLine(t, "a:\n  <<: 42\n", 2, "non-map merge value")
+	ExpectParseErrLine(t, "a: 1\n---\nb: 2\n", 2, "multi-doc in single-doc Parse")
+}
+
+@Test
+fun TestSecurityCyclicAliasBillionLaughsAndDepth(t: ^testing.Test) {
+	// 1. Cyclic self-referential anchor/alias
+	ExpectParseErrLine(t, "self_ref: &loop\n  child: *loop\n", 2, "cyclic alias")
+
+	// 2. Billion Laughs exponential alias expansion bomb
+	let bomb = """
+		a0: &a0 [x, x, x, x, x, x, x, x, x, x]
+		a1: &a1 [*a0, *a0, *a0, *a0, *a0, *a0, *a0, *a0, *a0, *a0]
+		a2: &a2 [*a1, *a1, *a1, *a1, *a1, *a1, *a1, *a1, *a1, *a1]
+		a3: &a3 [*a2, *a2, *a2, *a2, *a2, *a2, *a2, *a2, *a2, *a2]
+		a4: &a4 [*a3, *a3, *a3, *a3, *a3, *a3, *a3, *a3, *a3, *a3]
+		a5: &a5 [*a4, *a4, *a4, *a4, *a4, *a4, *a4, *a4, *a4, *a4]
+		"""
+	match Parse(bomb) {
+		.Ok(_) => t.Fail("expected Billion-Laughs alias bomb to be rejected")
+		.Err(e) => t.Assert(e.Contains("alias expansion limit"), "expected alias limit error, got: " + e)
+	}
+
+	// 3. Deep nesting limit (> 256) in both YAML and FromJson
+	let deep = "[".Repeat(300) + "]".Repeat(300)
+	t.Assert(match Parse(deep) {
+		.Ok(_) => false
+		.Err(_) => true
+	})
+	t.Assert(match FromJson(deep) {
+		.Ok(_) => false
+		.Err(_) => true
+	})
+}
+
+@Test
+fun TestExplicitKeysAnchorsAndEdgeCaseRoundTrips(t: ^testing.Test) {
+	let src = """
+		? explicit_alpha
+		: 100
+		? "explicit: beta"
+		:
+		  nested: true
+		? key_without_val
+		flow_anchor: &fa { host: 127.0.0.1, port: 6379 }
+		block_scalar_anchor: &bsa |
+		  line 1
+
+		  line 3
+		seq_anchors:
+		  - &svc1
+		    name: redis
+		    <<: *fa
+		  - *svc1
+		copy_bsa: *bsa
+		zh_desc: 纯 Lin 实现的 YAML 1.2 解析器
+		dots_prefix: "... leading dots"
+		dashes_prefix: "--- leading dashes"
+		ctrl_chars: "null=\\0 esc=\\e crlf=\\r\\n"
+		multiline_dq: "first
+		  second"
+		"""
+	let doc = MustParse(t, src)
+	t.Equal(doc.GetIntOr("explicit_alpha", 0), 100)
+	t.Equal(doc.GetBoolOr("\"explicit: beta\".nested", false), true)
+	t.Assert(match doc.GetPath("key_without_val") {
+		.Some(v) => v.IsNull()
+		.None => false
+	})
+	t.Equal(doc.GetStringOr("seq_anchors.0.name", ""), "redis")
+	t.Equal(doc.GetStringOr("seq_anchors.0.host", ""), "127.0.0.1")
+	t.Equal(doc.GetIntOr("seq_anchors.1.port", 0), 6379)
+	t.Equal(doc.GetStringOr("copy_bsa", ""), "line 1\n\nline 3\n")
+	t.Equal(doc.GetStringOr("zh_desc", ""), "纯 Lin 实现的 YAML 1.2 解析器")
+
+	let formatted = doc.Format()
+	let reparsed = MustParse(t, formatted)
+	t.Assert(reparsed.Equals(doc), "round-trip failed for explicit keys / markers / control chars;\nFormatted:\n" + formatted)
+
+	// Root scalar round-trip for strings starting with `...` and `---`
+	let rootDots = Value.Str("... end-like scalar")
+	t.Assert(MustParse(t, rootDots.Format()).Equals(rootDots))
+	let rootDashes = Value.Str("--- start-like scalar")
+	t.Assert(MustParse(t, rootDashes.Format()).Equals(rootDashes))
+}

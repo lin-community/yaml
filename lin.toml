@@ -1,0 +1,9 @@
+[package]
+name = "yaml"
+version = "0.1.0"
+entry = "src"
+description = "Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, serializer, and std.json bridge."
+description_zh = "纯 Lin 实现的 YAML 1.2 解析器、多文档加载器、序列化器与 JSON 互转库。"
+license = "Apache-2.0"
+
+[dependencies]
