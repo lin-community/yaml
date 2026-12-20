@@ -1,0 +1,489 @@
+// --- Dotted-Path Query Helpers ---
+
+fun ParseYamlPathSegments(dottedPath: String) -> ?List[String] {
+	let segs: List[String] = []
+	if dottedPath.Len() == 0 { return .Some(segs) }
+	let n = dottedPath.Len()
+	var pos = 0
+	for pos < n {
+		for pos < n && IsHorizWs(dottedPath.ByteAt(pos)) {
+			pos += 1
+		}
+		if pos >= n { return .None }
+		let b = dottedPath.ByteAt(pos)
+		if b == b'"' {
+			var qp = YamlParser.New(dottedPath.Slice(pos, n))
+			match qp.ParseDoubleQuoted(-1) {
+				.Ok(s) => {
+					segs.Push(s)
+					pos += qp.pos
+				}
+				.Err(_) => return .None
+			}
+		} else if b == b'\'' {
+			var qp = YamlParser.New(dottedPath.Slice(pos, n))
+			match qp.ParseSingleQuoted(-1) {
+				.Ok(s) => {
+					segs.Push(s)
+					pos += qp.pos
+				}
+				.Err(_) => return .None
+			}
+		} else {
+			let start = pos
+			for pos < n && dottedPath.ByteAt(pos) != b'.' {
+				pos += 1
+			}
+			let raw = dottedPath.Slice(start, pos).TrimRight()
+			if raw.Len() == 0 { return .None }
+			segs.Push(raw)
+		}
+		for pos < n && IsHorizWs(dottedPath.ByteAt(pos)) {
+			pos += 1
+		}
+		if pos < n {
+			if dottedPath.ByteAt(pos) != b'.' { return .None }
+			pos += 1
+			if pos >= n { return .None }
+		}
+	}
+	.Some(segs)
+}
+
+fun ParseSeqIndex(seg: String) -> ?I64 {
+	if seg.Len() == 0 { return .None }
+	if seg.Len() > 1 && seg.ByteAt(0) == b'0' { return .None }
+	var i = 0
+	for i < seg.Len() {
+		if !IsAsciiDigit(seg.ByteAt(i)) { return .None }
+		i += 1
+	}
+	I64.Parse(seg)
+}
+
+def Value {
+	/// Returns the YAML value type name (`"null"`, `"bool"`, `"int"`, `"float"`, `"string"`, `"seq"`, or `"map"`).
+	pub fun TypeName(self) -> String {
+		match self {
+			.Null => "null"
+			.Bool(_) => "bool"
+			.Int(_) => "int"
+			.Float(_) => "float"
+			.Str(_) => "string"
+			.Seq(_) => "seq"
+			.Map(_) => "map"
+		}
+	}
+
+	/// Returns `true` if `self` is `Value.Null`.
+
+	pub fun IsNull(self) -> Bool {
+		match self {
+			.Null => true
+			_ => false
+		}
+	}
+
+	/// Deep structural equality check between two YAML `Value` trees (treats `NaN == NaN` as `true`).
+
+	pub fun Equals(self, other: Value) -> Bool {
+		match self {
+			.Null => {
+				match other {
+					.Null => true
+					_ => false
+				}
+			}
+			.Bool(a) => {
+				match other {
+					.Bool(b) => a == b
+					_ => false
+				}
+			}
+			.Int(a) => {
+				match other {
+					.Int(b) => a == b
+					_ => false
+				}
+			}
+			.Float(a) => {
+				match other {
+					.Float(b) => {
+						if a != a && b != b { return true }
+						a == b
+					}
+					_ => false
+				}
+			}
+			.Str(a) => {
+				match other {
+					.Str(b) => a == b
+					_ => false
+				}
+			}
+			.Seq(a) => {
+				match other {
+					.Seq(b) => {
+						if a.Len() != b.Len() { return false }
+						var i = 0
+						for i < a.Len() {
+							if !a[i].Equals(b[i]) { return false }
+							i += 1
+						}
+						true
+					}
+					_ => false
+				}
+			}
+			.Map(a) => {
+				match other {
+					.Map(b) => {
+						if a.Len() != b.Len() { return false }
+						let ks = a.Keys()
+						for k in ks {
+							match a.Get(k) {
+								.None => return false
+								.Some(av) => {
+									match b.Get(k) {
+										.None => return false
+										.Some(bv) => {
+											if !av.Equals(bv) { return false }
+										}
+									}
+								}
+							}
+						}
+						true
+					}
+					_ => false
+				}
+			}
+		}
+	}
+
+	/// Looks up an exact single key `key` directly on a `Value.Map`.
+
+	pub fun Get(self, key: String) -> ?Value {
+		match self {
+			.Map(m) => m.Get(key)
+			_ => .None
+		}
+	}
+
+	/// Looks up element at `index` on a `Value.Seq`.
+
+	pub fun At(self, index: I64) -> ?Value {
+		match self {
+			.Seq(items) => {
+				if index < 0 || index >= items.Len() { return .None }
+				.Some(items[index])
+			}
+			_ => .None
+		}
+	}
+
+	/// Returns `true` if `self` is a `Value.Map` containing exact key `key`.
+
+	pub fun Has(self, key: String) -> Bool {
+		match self {
+			.Map(m) => m.Has(key)
+			_ => false
+		}
+	}
+
+	/// Looks up a nested value by dotted path (supports quoted key segments and numeric sequence indices such as `spec.containers.0.name`).
+
+	pub fun GetPath(self, dottedPath: String) -> ?Value {
+		if dottedPath == "" { return self.Get("") }
+		let segs = match ParseYamlPathSegments(dottedPath) {
+			.Some(s) => s
+			.None => return .None
+		}
+		var cur = self
+		for seg in segs {
+			match cur {
+				.Map(m) => {
+					match m.Get(seg) {
+						.Some(nextVal) => {
+							cur = nextVal
+						}
+						.None => return .None
+					}
+				}
+				.Seq(items) => {
+					match ParseSeqIndex(seg) {
+						.Some(idx) => {
+							if idx < 0 || idx >= items.Len() { return .None }
+							cur = items[idx]
+						}
+						.None => return .None
+					}
+				}
+				_ => return .None
+			}
+		}
+		.Some(cur)
+	}
+
+	/// Returns `true` if `dottedPath` resolves to a value inside `self`.
+
+	pub fun HasPath(self, dottedPath: String) -> Bool {
+		match self.GetPath(dottedPath) {
+			.Some(_) => true
+			.None => false
+		}
+	}
+
+	/// Extracts `String` if `self` is `Value.Str`.
+
+	pub fun AsString(self) -> ?String {
+		match self {
+			.Str(s) => .Some(s)
+			_ => .None
+		}
+	}
+
+	/// Extracts `String` if `self` is `Value.Str`, or `fallback` otherwise.
+
+	pub fun AsStringOr(self, fallback: String) -> String {
+		match self {
+			.Str(s) => s
+			_ => fallback
+		}
+	}
+
+	/// Extracts `I64` if `self` is `Value.Int`.
+
+	pub fun AsInt(self) -> ?I64 {
+		match self {
+			.Int(n) => .Some(n)
+			_ => .None
+		}
+	}
+
+	/// Extracts `I64` if `self` is `Value.Int`, or `fallback` otherwise.
+
+	pub fun AsIntOr(self, fallback: I64) -> I64 {
+		match self {
+			.Int(n) => n
+			_ => fallback
+		}
+	}
+
+	/// Extracts `F64` if `self` is `Value.Float`.
+
+	pub fun AsFloat(self) -> ?F64 {
+		match self {
+			.Float(f) => .Some(f)
+			_ => .None
+		}
+	}
+
+	/// Extracts `F64` if `self` is `Value.Float`, or `fallback` otherwise.
+
+	pub fun AsFloatOr(self, fallback: F64) -> F64 {
+		match self {
+			.Float(f) => f
+			_ => fallback
+		}
+	}
+
+	/// Extracts `Bool` if `self` is `Value.Bool`.
+
+	pub fun AsBool(self) -> ?Bool {
+		match self {
+			.Bool(b) => .Some(b)
+			_ => .None
+		}
+	}
+
+	/// Extracts `Bool` if `self` is `Value.Bool`, or `fallback` otherwise.
+
+	pub fun AsBoolOr(self, fallback: Bool) -> Bool {
+		match self {
+			.Bool(b) => b
+			_ => fallback
+		}
+	}
+
+	/// Extracts `List[Value]` if `self` is `Value.Seq`.
+
+	pub fun AsSeq(self) -> ?List[Value] {
+		match self {
+			.Seq(xs) => .Some(xs)
+			_ => .None
+		}
+	}
+
+	/// Extracts `Map[String, Value]` if `self` is `Value.Map`.
+
+	pub fun AsMap(self) -> ?Map[String, Value] {
+		match self {
+			.Map(m) => .Some(m)
+			_ => .None
+		}
+	}
+
+	/// Resolves `dottedPath` and returns its `String` value if it is `Value.Str`.
+
+	pub fun GetString(self, dottedPath: String) -> ?String {
+		match self.GetPath(dottedPath) {
+			.Some(v) => v.AsString()
+			.None => .None
+		}
+	}
+
+	/// Resolves `dottedPath` and returns its `String` value, or `fallback` if absent or not a string.
+
+	pub fun GetStringOr(self, dottedPath: String, fallback: String) -> String {
+		match self.GetString(dottedPath) {
+			.Some(s) => s
+			.None => fallback
+		}
+	}
+
+	/// Resolves `dottedPath` and returns its `I64` value if it is `Value.Int`.
+
+	pub fun GetInt(self, dottedPath: String) -> ?I64 {
+		match self.GetPath(dottedPath) {
+			.Some(v) => v.AsInt()
+			.None => .None
+		}
+	}
+
+	/// Resolves `dottedPath` and returns its `I64` value, or `fallback` if absent or not an integer.
+
+	pub fun GetIntOr(self, dottedPath: String, fallback: I64) -> I64 {
+		match self.GetInt(dottedPath) {
+			.Some(n) => n
+			.None => fallback
+		}
+	}
+
+	/// Resolves `dottedPath` and returns its `F64` value if it is `Value.Float`.
+
+	pub fun GetFloat(self, dottedPath: String) -> ?F64 {
+		match self.GetPath(dottedPath) {
+			.Some(v) => v.AsFloat()
+			.None => .None
+		}
+	}
+
+	/// Resolves `dottedPath` and returns its `F64` value, or `fallback` if absent or not a float.
+
+	pub fun GetFloatOr(self, dottedPath: String, fallback: F64) -> F64 {
+		match self.GetFloat(dottedPath) {
+			.Some(f) => f
+			.None => fallback
+		}
+	}
+
+	/// Resolves `dottedPath` and returns its `Bool` value if it is `Value.Bool`.
+
+	pub fun GetBool(self, dottedPath: String) -> ?Bool {
+		match self.GetPath(dottedPath) {
+			.Some(v) => v.AsBool()
+			.None => .None
+		}
+	}
+
+	/// Resolves `dottedPath` and returns its `Bool` value, or `fallback` if absent or not a boolean.
+
+	pub fun GetBoolOr(self, dottedPath: String, fallback: Bool) -> Bool {
+		match self.GetBool(dottedPath) {
+			.Some(b) => b
+			.None => fallback
+		}
+	}
+
+	/// Resolves `dottedPath` and returns its `List[Value]` if it is `Value.Seq`.
+
+	pub fun GetSeq(self, dottedPath: String) -> ?List[Value] {
+		match self.GetPath(dottedPath) {
+			.Some(v) => v.AsSeq()
+			.None => .None
+		}
+	}
+
+	/// Resolves `dottedPath` and returns its `Map[String, Value]` if it is `Value.Map`.
+
+	pub fun GetMap(self, dottedPath: String) -> ?Map[String, Value] {
+		match self.GetPath(dottedPath) {
+			.Some(v) => v.AsMap()
+			.None => .None
+		}
+	}
+
+	/// Converts this `Value` into a `std.json.JsonValue` tree.
+
+	pub fun ToJsonValue(self) -> json.JsonValue {
+		ToJsonValue(self)
+	}
+
+	/// Serializes this `Value` into a compact RFC 8259 JSON string.
+
+	pub fun ToJson(self) -> String {
+		ToJson(self)
+	}
+
+	/// Serializes this `Value` into clean, deterministic block YAML 1.2 text.
+
+	pub fun Format(self) -> String {
+		Format(self)
+	}
+}
+
+/// Top-level helper: looks up `dottedPath` inside `v`.
+pub fun GetPath(v: Value, dottedPath: String) -> ?Value {
+	v.GetPath(dottedPath)
+}
+
+/// Top-level helper: resolves `dottedPath` inside `v` as `String`.
+pub fun GetString(v: Value, dottedPath: String) -> ?String {
+	v.GetString(dottedPath)
+}
+
+/// Top-level helper: resolves `dottedPath` inside `v` as `String` with `fallback`.
+pub fun GetStringOr(v: Value, dottedPath: String, fallback: String) -> String {
+	v.GetStringOr(dottedPath, fallback)
+}
+
+/// Top-level helper: resolves `dottedPath` inside `v` as `I64`.
+pub fun GetInt(v: Value, dottedPath: String) -> ?I64 {
+	v.GetInt(dottedPath)
+}
+
+/// Top-level helper: resolves `dottedPath` inside `v` as `I64` with `fallback`.
+pub fun GetIntOr(v: Value, dottedPath: String, fallback: I64) -> I64 {
+	v.GetIntOr(dottedPath, fallback)
+}
+
+/// Top-level helper: resolves `dottedPath` inside `v` as `F64`.
+pub fun GetFloat(v: Value, dottedPath: String) -> ?F64 {
+	v.GetFloat(dottedPath)
+}
+
+/// Top-level helper: resolves `dottedPath` inside `v` as `F64` with `fallback`.
+pub fun GetFloatOr(v: Value, dottedPath: String, fallback: F64) -> F64 {
+	v.GetFloatOr(dottedPath, fallback)
+}
+
+/// Top-level helper: resolves `dottedPath` inside `v` as `Bool`.
+pub fun GetBool(v: Value, dottedPath: String) -> ?Bool {
+	v.GetBool(dottedPath)
+}
+
+/// Top-level helper: resolves `dottedPath` inside `v` as `Bool` with `fallback`.
+pub fun GetBoolOr(v: Value, dottedPath: String, fallback: Bool) -> Bool {
+	v.GetBoolOr(dottedPath, fallback)
+}
+
+/// Top-level helper: resolves `dottedPath` inside `v` as `List[Value]`.
+pub fun GetSeq(v: Value, dottedPath: String) -> ?List[Value] {
+	v.GetSeq(dottedPath)
+}
+
+/// Top-level helper: resolves `dottedPath` inside `v` as `Map[String, Value]`.
+pub fun GetMap(v: Value, dottedPath: String) -> ?Map[String, Value] {
+	v.GetMap(dottedPath)
+}

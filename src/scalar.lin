@@ -1,0 +1,391 @@
+// --- YAML 1.2 Core Schema Scalar Resolution ---
+
+fun TryParseYamlHexInt(digits: String) -> ?I64 {
+	if digits.Len() == 0 { return .None }
+	let maxI64: I64 = 9223372036854775807
+	var acc: I64 = 0
+	var i = 0
+	for i < digits.Len() {
+		let d = HexVal(digits.ByteAt(i))
+		if d < 0 { return .None }
+		if acc > (maxI64 - d) / 16 { return .None }
+		acc = acc * 16 + d
+		i += 1
+	}
+	.Some(acc)
+}
+
+fun TryParseYamlOctInt(digits: String) -> ?I64 {
+	if digits.Len() == 0 { return .None }
+	let maxI64: I64 = 9223372036854775807
+	var acc: I64 = 0
+	var i = 0
+	for i < digits.Len() {
+		let b = digits.ByteAt(i)
+		if b < b'0' || b > b'7' { return .None }
+		let d = (b - b'0') as I64
+		if acc > (maxI64 - d) / 8 { return .None }
+		acc = acc * 8 + d
+		i += 1
+	}
+	.Some(acc)
+}
+
+fun TryParseYamlDecInt(tok: String) -> ?I64 {
+	if tok.Len() == 0 { return .None }
+	var i = 0
+	let b0 = tok.ByteAt(0)
+	if b0 == b'+' || b0 == b'-' {
+		i = 1
+	}
+	if i >= tok.Len() { return .None }
+	var j = i
+	for j < tok.Len() {
+		if !IsAsciiDigit(tok.ByteAt(j)) { return .None }
+		j += 1
+	}
+	if tok == "-0" || tok == "+0" { return .Some(0) }
+	I64.Parse(tok)
+}
+
+fun TryParseYamlFloat(tok: String) -> ?F64 {
+	if tok.Len() == 0 { return .None }
+	if tok == ".inf" || tok == ".Inf" || tok == ".INF" || tok == "+.inf" || tok == "+.Inf" || tok == "+.INF" {
+		return .Some(1.0 / 0.0)
+	}
+	if tok == "-.inf" || tok == "-.Inf" || tok == "-.INF" {
+		return .Some(-1.0 / 0.0)
+	}
+	if tok == ".nan" || tok == ".NaN" || tok == ".NAN" { return .Some(0.0 / 0.0) }
+
+	var idx = 0
+	var neg = false
+	let first = tok.ByteAt(0)
+	if first == b'+' {
+		idx = 1
+	} else if first == b'-' {
+		neg = true
+		idx = 1
+	}
+	let rest = tok.Slice(idx, tok.Len())
+	if rest.Len() == 0 { return .None }
+
+	var expPos: I64 = -1
+	var i = 0
+	for i < rest.Len() {
+		let b = rest.ByteAt(i)
+		if b == b'e' || b == b'E' {
+			if expPos >= 0 { return .None }
+			expPos = i
+		}
+		i += 1
+	}
+
+	let mantPart = if expPos >= 0 { rest.Slice(0, expPos) } else { rest }
+	if mantPart.Len() == 0 { return .None }
+
+	var dotPos: I64 = -1
+	i = 0
+	for i < mantPart.Len() {
+		let b = mantPart.ByteAt(i)
+		if b == b'.' {
+			if dotPos >= 0 { return .None }
+			dotPos = i
+		} else if !IsAsciiDigit(b) {
+			return .None
+		}
+		i += 1
+	}
+
+	// Must have either '.' or exponent to be a YAML 1.2 float rather than an int.
+	if dotPos < 0 && expPos < 0 { return .None }
+
+	var intDigits = mantPart
+	var fracDigits = ""
+	if dotPos >= 0 {
+		intDigits = mantPart.Slice(0, dotPos)
+		fracDigits = mantPart.Slice(dotPos + 1, mantPart.Len())
+		// YAML 1.2 Core Schema: (\.[0-9]+ | [0-9]+(\.[0-9]*)?)
+		if intDigits.Len() == 0 && fracDigits.Len() == 0 { return .None }
+	}
+
+	var expVal: I64 = 0
+	if expPos >= 0 {
+		let rawExp = rest.Slice(expPos + 1, rest.Len())
+		if rawExp.Len() == 0 { return .None }
+		var eIdx = 0
+		var expNeg = false
+		if rawExp.ByteAt(0) == b'+' {
+			eIdx = 1
+		} else if rawExp.ByteAt(0) == b'-' {
+			expNeg = true
+			eIdx = 1
+		}
+		if eIdx >= rawExp.Len() { return .None }
+		var ei = eIdx
+		for ei < rawExp.Len() {
+			let eb = rawExp.ByteAt(ei)
+			if !IsAsciiDigit(eb) { return .None }
+			if expVal < 100000 {
+				expVal = expVal * 10 + (eb - b'0') as I64
+			}
+			ei += 1
+		}
+		if expNeg {
+			expVal = -expVal
+		}
+	}
+
+	ConvertDecimalPartsToF64(neg, intDigits, fracDigits, expVal)
+}
+
+fun ConvertDecimalPartsToF64(neg: Bool, intDigits: String, fracDigits: String, expVal: I64) -> ?F64 {
+	var sig: U64 = 0
+	var sigCount: I64 = 0
+	var scale10: I64 = 0
+	var rounded = false
+
+	var i = 0
+	for i < intDigits.Len() {
+		let d = (intDigits.ByteAt(i) - b'0') as U64
+		if sig == 0 && d == 0 {
+		} else if sigCount < 19 {
+			// skip leading zeros
+			sig = sig * 10 + d
+			sigCount += 1
+		} else {
+			if !rounded {
+				if d >= 5 {
+					sig += 1
+				}
+				rounded = true
+			}
+			scale10 += 1
+		}
+		i += 1
+	}
+
+	i = 0
+	for i < fracDigits.Len() {
+		let d = (fracDigits.ByteAt(i) - b'0') as U64
+		if sig == 0 && d == 0 {
+			scale10 -= 1
+		} else if sigCount < 19 {
+			sig = sig * 10 + d
+			sigCount += 1
+			scale10 -= 1
+		} else if !rounded {
+			if d >= 5 {
+				sig += 1
+			}
+			rounded = true
+		}
+		i += 1
+	}
+
+	if sig == 0 {
+		let z = if neg { -0.0 } else { 0.0 }
+		return .Some(z)
+	}
+
+	let totalExp = scale10 + expVal
+	if totalExp > 350 {
+		let inf = if neg { -1.0 / 0.0 } else { 1.0 / 0.0 }
+		return .Some(inf)
+	}
+	if totalExp < -350 {
+		let zero = if neg { -0.0 } else { 0.0 }
+		return .Some(zero)
+	}
+
+	var val = sig as F64
+	var e = totalExp
+	for e >= 16 {
+		val = val * 10000000000000000.0
+		e -= 16
+	}
+	for e >= 4 {
+		val = val * 10000.0
+		e -= 4
+	}
+	for e >= 1 {
+		val = val * 10.0
+		e -= 1
+	}
+	for e <= -16 {
+		val = val / 10000000000000000.0
+		e += 16
+	}
+	for e <= -4 {
+		val = val / 10000.0
+		e += 4
+	}
+	for e <= -1 {
+		val = val / 10.0
+		e += 1
+	}
+	if neg {
+		val = -val
+	}
+	.Some(val)
+}
+
+/// Resolves an untagged plain scalar according to the YAML 1.2 Core Schema (§10.3.2).
+pub fun ResolvePlainScalar(tok: String) -> Value {
+	if tok.Len() == 0 || tok == "~" || tok == "null" || tok == "Null" || tok == "NULL" {
+		return .Null
+	}
+	if tok == "true" || tok == "True" || tok == "TRUE" { return .Bool(true) }
+	if tok == "false" || tok == "False" || tok == "FALSE" { return .Bool(false) }
+	if tok.StartsWith("0x") && tok.Len() > 2 {
+		var allHex = true
+		var i = 2
+		for i < tok.Len() {
+			if HexVal(tok.ByteAt(i)) < 0 {
+				allHex = false
+				break
+			}
+			i += 1
+		}
+		if allHex {
+			if let .Some(v) = TryParseYamlHexInt(tok.Slice(2, tok.Len())) {
+				return .Int(v)
+			}
+		}
+	}
+	if tok.StartsWith("0o") && tok.Len() > 2 {
+		var allOct = true
+		var i = 2
+		for i < tok.Len() {
+			let b = tok.ByteAt(i)
+			if b < b'0' || b > b'7' {
+				allOct = false
+				break
+			}
+			i += 1
+		}
+		if allOct {
+			if let .Some(v) = TryParseYamlOctInt(tok.Slice(2, tok.Len())) {
+				return .Int(v)
+			}
+		}
+	}
+	if let .Some(iv) = TryParseYamlDecInt(tok) {
+		return .Int(iv)
+	}
+	if let .Some(fv) = TryParseYamlFloat(tok) {
+		return .Float(fv)
+	}
+	.Str(tok)
+}
+
+fun ApplyScalarTag(raw: String, isPlain: Bool, tag: String, lineNum: I64) -> Value ! String {
+	if tag == "" {
+		if isPlain { return .Ok(ResolvePlainScalar(raw)) }
+		return .Ok(.Str(raw))
+	}
+	if tag == "!" || tag == "!!str" || tag == "!<tag:yaml.org,2002:str>" {
+		return .Ok(.Str(raw))
+	}
+	if tag == "!!null" || tag == "!<tag:yaml.org,2002:null>" {
+		if raw == "" || raw == "~" || raw == "null" || raw == "Null" || raw == "NULL" {
+			return .Ok(.Null)
+		}
+		return .Err(FormatLineErr(lineNum, "invalid scalar '" + raw + "' for !!null tag"))
+	}
+	if tag == "!!bool" || tag == "!<tag:yaml.org,2002:bool>" {
+		if raw == "true" || raw == "True" || raw == "TRUE" { return .Ok(.Bool(true)) }
+		if raw == "false" || raw == "False" || raw == "FALSE" {
+			return .Ok(.Bool(false))
+		}
+		return .Err(FormatLineErr(lineNum, "invalid scalar '" + raw + "' for !!bool tag"))
+	}
+	if tag == "!!int" || tag == "!<tag:yaml.org,2002:int>" {
+		if raw.StartsWith("0x") {
+			if let .Some(v) = TryParseYamlHexInt(raw.Slice(2, raw.Len())) {
+				return .Ok(.Int(v))
+			}
+		} else if raw.StartsWith("0o") {
+			if let .Some(v) = TryParseYamlOctInt(raw.Slice(2, raw.Len())) {
+				return .Ok(.Int(v))
+			}
+		} else {
+			if let .Some(v) = TryParseYamlDecInt(raw) {
+				return .Ok(.Int(v))
+			}
+		}
+		return .Err(FormatLineErr(lineNum, "invalid scalar '" + raw + "' for !!int tag"))
+	}
+	if tag == "!!float" || tag == "!<tag:yaml.org,2002:float>" {
+		if let .Some(fv) = TryParseYamlFloat(raw) {
+			return .Ok(.Float(fv))
+		}
+		if let .Some(iv) = TryParseYamlDecInt(raw) {
+			return .Ok(.Float(iv as F64))
+		}
+		return .Err(FormatLineErr(lineNum, "invalid scalar '" + raw + "' for !!float tag"))
+	}
+	if tag == "!!map" || tag == "!<tag:yaml.org,2002:map>" || tag == "!!seq" || tag == "!<tag:yaml.org,2002:seq>" {
+		return .Err(FormatLineErr(lineNum, "collection tag '" + tag + "' cannot be applied to a scalar"))
+	}
+	// Custom/local application tags (e.g. !Ref, !Sub) preserve underlying scalar resolution.
+	if isPlain { return .Ok(ResolvePlainScalar(raw)) }
+	.Ok(.Str(raw))
+}
+
+fun ScalarValueToKeyString(v: Value, lineNum: I64) -> String ! String {
+	match v {
+		.Str(s) => .Ok(s)
+		.Int(n) => .Ok(n.ToString())
+		.Bool(b) => .Ok(if b { "true" } else { "false" })
+		.Float(f) => .Ok(FormatYamlFloat(f))
+		.Null => .Ok("null")
+		_ => .Err(FormatLineErr(lineNum, "complex collection keys are not supported in Map[String, Value]"))
+	}
+}
+
+// --- Input Preprocessing ---
+
+fun PreprocessYamlInput(raw: String) -> String ! String {
+	if !raw.IsValidUtf8() { return .Err("yaml: line 1: input is not valid UTF-8") }
+	var start = 0
+	if raw.Len() >= UTF8_BOM_LEN && raw.ByteAt(0) == UTF8_BOM_0 && raw.ByteAt(1) == UTF8_BOM_1 && raw.ByteAt(2) == UTF8_BOM_2 {
+		start = UTF8_BOM_LEN
+	}
+	var hasCr = false
+	var i = start
+	for i < raw.Len() {
+		if raw.ByteAt(i) == b'\r' {
+			hasCr = true
+			break
+		}
+		i += 1
+	}
+	if !hasCr {
+		if start == 0 { return .Ok(raw) }
+		return .Ok(raw.Slice(start, raw.Len()))
+	}
+	let sb = StringBuilder.New()
+	var segStart = start
+	i = start
+	for i < raw.Len() {
+		if raw.ByteAt(i) == b'\r' {
+			if i > segStart {
+				sb.Append(raw.Slice(segStart, i))
+			}
+			sb.AppendByte(b'\n')
+			if i + 1 < raw.Len() && raw.ByteAt(i + 1) == b'\n' {
+				i += 2
+			} else {
+				i += 1
+			}
+			segStart = i
+		} else {
+			i += 1
+		}
+	}
+	if raw.Len() > segStart {
+		sb.Append(raw.Slice(segStart, raw.Len()))
+	}
+	.Ok(sb.Build())
+}

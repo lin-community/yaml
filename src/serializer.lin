@@ -1,0 +1,296 @@
+// --- Clean Block YAML 1.2 Serializer (`Format` / `FormatAll`) ---
+
+fun SortedMapKeys(m: Map[String, Value]) -> List[String] {
+	var ks = m.Keys()
+	ks.Sort()
+	ks
+}
+
+fun FormatYamlFloat(f: F64) -> String {
+	if f != f { return ".nan" }
+	let posInf = 1.0 / 0.0
+	let negInf = -1.0 / 0.0
+	if f == posInf { return ".inf" }
+	if f == negInf { return "-.inf" }
+	let raw = f.ToString()
+	if raw == "inf" || raw == "+inf" { return ".inf" }
+	if raw == "-inf" { return "-.inf" }
+	if raw == "nan" || raw == "+nan" || raw == "-nan" { return ".nan" }
+	if !raw.Contains(".") && !raw.Contains("e") && !raw.Contains("E") {
+		return raw + ".0"
+	}
+	raw
+}
+
+fun IsYamlIndicatorStart(b: U8) -> Bool {
+	b == b'-' || b == b'?' || b == b':' || b == b',' || b == b'[' || b == b']' || b == b'{' || b == b'}' || b == b'#' || b == b'&' || b == b'*' || b == b'!' || b == b'|' || b == b'>' || b == b'\'' || b == b'"' || b == b'%' || b == b'@' || b == b'`'
+}
+
+fun CanEmitPlainYamlScalar(s: String, isKey: Bool) -> Bool {
+	if s.Len() == 0 { return false }
+	if !s.IsValidUtf8() { return false }
+	if s.StartsWith("---") || s.StartsWith("...") { return false }
+	if isKey && s == "<<" { return false }
+
+	let first = s.ByteAt(0)
+	let last = s.ByteAt(s.Len() - 1)
+	if IsHorizWs(first) || IsHorizWs(last) || IsYamlIndicatorStart(first) {
+		return false
+	}
+	if last == b':' { return false }
+
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b < 0x20 as U8 || b == 0x7F as U8 { return false }
+		if b == b':' {
+			if isKey { return false }
+			if i + 1 < s.Len() && IsHorizWs(s.ByteAt(i + 1)) { return false }
+		}
+		if b == b'#' && i > 0 && IsHorizWs(s.ByteAt(i - 1)) { return false }
+		if isKey && IsFlowIndicator(b) { return false }
+		i += 1
+	}
+
+	match ResolvePlainScalar(s) {
+		.Str(resolved) => resolved == s
+		_ => false
+	}
+}
+
+fun CanEmitBlockLiteral(s: String) -> Bool {
+	if !s.Contains("\n") || !s.IsValidUtf8() { return false }
+	if s.Len() == 0 { return false }
+	let first = s.ByteAt(0)
+	if first == b' ' || first == b'\t' || first == b'\n' { return false }
+	if s.EndsWith("\n\n") { return false }
+	var i = 0
+	for i < s.Len() {
+		let b = s.ByteAt(i)
+		if b == b'\n' || b == b'\t' {
+			i += 1
+			continue
+		}
+		if b < 0x20 as U8 || b == 0x7F as U8 { return false }
+		i += 1
+	}
+	true
+}
+
+fun FormatDoubleQuotedYaml(s: String) -> String {
+	let hex = "0123456789ABCDEF"
+	let sb = StringBuilder.New()
+	sb.AppendByte(b'"')
+	let n = s.Len()
+	var segStart = 0
+	var i = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		if b < ESCAPE_CONTROL_LIMIT || b == DELETE_CHAR || b == b'"' || b == b'\\' {
+			if i > segStart {
+				sb.Append(s.Slice(segStart, i))
+			}
+			if b == 0 as U8 {
+				sb.Append("\\0")
+			} else if b == 0x07 as U8 {
+				sb.Append("\\a")
+			} else if b == 0x08 as U8 {
+				sb.Append("\\b")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == 0x0B as U8 {
+				sb.Append("\\v")
+			} else if b == 0x0C as U8 {
+				sb.Append("\\f")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == 0x1B as U8 {
+				sb.Append("\\e")
+			} else if b == b'"' {
+				sb.Append("\\\"")
+			} else if b == b'\\' {
+				sb.Append("\\\\")
+			} else {
+				let v = b as I64
+				sb.Append("\\x")
+				sb.AppendByte(hex.ByteAt(v >> 4 & 15))
+				sb.AppendByte(hex.ByteAt(v & 15))
+			}
+			segStart = i + 1
+		}
+		i += 1
+	}
+	if n > segStart {
+		sb.Append(s.Slice(segStart, n))
+	}
+	sb.AppendByte(b'"')
+	sb.Build()
+}
+
+fun FormatYamlKey(k: String) -> String {
+	if CanEmitPlainYamlScalar(k, true) { return k }
+	FormatDoubleQuotedYaml(k)
+}
+
+fun EmitBlockLiteralString(sb: StringBuilder, s: String, contentIndent: I64) {
+	let endsNl = s.EndsWith("\n")
+	if endsNl {
+		sb.Append("|\n")
+	} else {
+		sb.Append("|-\n")
+	}
+	let body = if endsNl { s.Slice(0, s.Len() - 1) } else { s }
+	let pad = " ".Repeat(contentIndent)
+	var lineStart = 0
+	let n = body.Len()
+	var i = 0
+	for i <= n {
+		if i == n || body.ByteAt(i) == b'\n' {
+			if i > lineStart {
+				sb.Append(pad)
+				sb.Append(body.Slice(lineStart, i))
+			}
+			sb.AppendByte(b'\n')
+			lineStart = i + 1
+		}
+		i += 1
+	}
+}
+
+fun IsInlineYamlNode(v: Value) -> Bool {
+	match v {
+		.Null => true
+		.Bool(_) => true
+		.Int(_) => true
+		.Float(_) => true
+		.Str(_) => true
+		.Seq(xs) => xs.Len() == 0
+		.Map(m) => m.Len() == 0
+	}
+}
+
+fun EmitInlineYamlNode(sb: StringBuilder, v: Value, blockContentIndent: I64) {
+	match v {
+		.Null => sb.Append("null\n")
+		.Bool(b) => {
+			if b {
+				sb.Append("true\n")
+			} else {
+				sb.Append("false\n")
+			}
+		}
+		.Int(n) => {
+			sb.AppendI64(n)
+			sb.AppendByte(b'\n')
+		}
+		.Float(f) => {
+			sb.Append(FormatYamlFloat(f))
+			sb.AppendByte(b'\n')
+		}
+		.Str(s) => {
+			if CanEmitBlockLiteral(s) {
+				EmitBlockLiteralString(sb, s, blockContentIndent)
+			} else if CanEmitPlainYamlScalar(s, false) {
+				sb.Append(s)
+				sb.AppendByte(b'\n')
+			} else {
+				sb.Append(FormatDoubleQuotedYaml(s))
+				sb.AppendByte(b'\n')
+			}
+		}
+		.Seq(_) => sb.Append("[]\n")
+		.Map(_) => sb.Append("{}\n")
+	}
+}
+
+fun EmitMapEntry(sb: StringBuilder, prefix: String, keyIndent: I64, k: String, val: Value) {
+	sb.Append(prefix)
+	sb.Append(FormatYamlKey(k))
+	sb.AppendByte(b':')
+	if IsInlineYamlNode(val) {
+		sb.AppendByte(b' ')
+		EmitInlineYamlNode(sb, val, keyIndent + 2)
+	} else {
+		sb.AppendByte(b'\n')
+		match val {
+			.Map(subMap) => EmitBlockMap(sb, subMap, keyIndent + 2)
+			.Seq(subSeq) => EmitBlockSeq(sb, subSeq, keyIndent + 2)
+			_ => {}
+		}
+	}
+}
+
+fun EmitBlockMap(sb: StringBuilder, m: Map[String, Value], indent: I64) {
+	let pad = " ".Repeat(indent)
+	let ks = SortedMapKeys(m)
+	for k in ks {
+		if let .Some(val) = m.Get(k) {
+			EmitMapEntry(sb, pad, indent, k, val)
+		}
+	}
+}
+
+fun EmitBlockSeq(sb: StringBuilder, items: List[Value], indent: I64) {
+	let pad = " ".Repeat(indent)
+	let childPad = " ".Repeat(indent + 2)
+	for item in items {
+		if IsInlineYamlNode(item) {
+			sb.Append(pad)
+			sb.Append("- ")
+			EmitInlineYamlNode(sb, item, indent + 2)
+		} else {
+			match item {
+				.Map(m) => {
+					let ks = SortedMapKeys(m)
+					var idx = 0
+					for k in ks {
+						if let .Some(val) = m.Get(k) {
+							if idx == 0 {
+								EmitMapEntry(sb, pad + "- ", indent + 2, k, val)
+							} else {
+								EmitMapEntry(sb, childPad, indent + 2, k, val)
+							}
+							idx += 1
+						}
+					}
+				}
+				.Seq(subSeq) => {
+					sb.Append(pad)
+					sb.Append("-\n")
+					EmitBlockSeq(sb, subSeq, indent + 2)
+				}
+				_ => {}
+			}
+		}
+	}
+}
+
+/// Serializes a `Value` into clean, deterministic block YAML 1.2 text.
+pub fun Format(v: Value) -> String {
+	let sb = StringBuilder.New()
+	if IsInlineYamlNode(v) {
+		EmitInlineYamlNode(sb, v, 2)
+	} else {
+		match v {
+			.Map(m) => EmitBlockMap(sb, m, 0)
+			.Seq(xs) => EmitBlockSeq(sb, xs, 0)
+			_ => {}
+		}
+	}
+	sb.Build()
+}
+
+/// Serializes a list of YAML `Value` documents into a multi-document stream separated by `---`.
+pub fun FormatAll(docs: List[Value]) -> String {
+	if docs.Len() == 0 { return "" }
+	let sb = StringBuilder.New()
+	var i = 0
+	for i < docs.Len() {
+		sb.Append("---\n")
+		sb.Append(Format(docs[i]))
+		i += 1
+	}
+	sb.Build()
+}
