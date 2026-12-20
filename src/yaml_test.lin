@@ -284,7 +284,6 @@ fun TestKubernetesMultiDocumentStreamAndQueries(t: ^testing.Test) {
 	t.Equal(deploy.GetStringOr("spec.template.spec.restartPolicy", ""), "Always")
 
 	let ports: List[Value] = match GetSeq(deploy, "spec.template.spec.containers.0.ports") {
-
 		.Some(xs) => xs
 		.None => {
 			t.Fail("expected ports sequence")
@@ -295,7 +294,6 @@ fun TestKubernetesMultiDocumentStreamAndQueries(t: ^testing.Test) {
 	t.Equal(ports.Len(), 2)
 
 	let metaMap: Map[String, Value] = match GetMap(deploy, "metadata") {
-
 		.Some(m) => m
 		.None => {
 			t.Fail("expected metadata map")
@@ -852,7 +850,6 @@ fun BenchYamlParseAndFormat(b: ^testing.Bench) {
 	let formatted = parsed.Format()
 
 	b.Run("parse_k8s_like", (sb2) => {
-
 		sb2.SetBytes(src.Len())
 		sb2.Iter(() => {
 			match Parse(src) {
@@ -864,7 +861,6 @@ fun BenchYamlParseAndFormat(b: ^testing.Bench) {
 	})
 
 	b.Run("format_k8s_like", (sb2) => {
-
 		sb2.SetBytes(src.Len())
 		sb2.Iter(() => {
 			let out = parsed.Format()
@@ -873,7 +869,6 @@ fun BenchYamlParseAndFormat(b: ^testing.Bench) {
 	})
 
 	b.Run("to_json", (sb2) => {
-
 		sb2.SetBytes(src.Len())
 		sb2.Iter(() => {
 			let out = parsed.ToJson()
@@ -882,7 +877,6 @@ fun BenchYamlParseAndFormat(b: ^testing.Bench) {
 	})
 
 	b.Run("from_json", (sb2) => {
-
 		let j = parsed.ToJson()
 		sb2.SetBytes(j.Len())
 		sb2.Iter(() => {
