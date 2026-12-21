@@ -828,6 +828,117 @@ fun TestFromJsonValueFloatBridgeRegression(t: ^testing.Test) {
 	t.Equal(back.Stringify(), "{\"name\":\"lin\",\"nested\":[1.5,2],\"pi\":3.25}")
 }
 
+@Test
+fun TestLargeMappingAndSequenceBuffers(t: ^testing.Test) {
+	let sb = StringBuilder.New()
+	sb.Append("entries:\n")
+	var i = 0
+	for i < 200 {
+		sb.Append("  key_")
+		sb.AppendI64(i)
+		sb.Append(": value_")
+		sb.AppendI64(i)
+		sb.Append("\n")
+		i += 1
+	}
+	sb.Append("items:\n")
+	i = 0
+	for i < 200 {
+		sb.Append("  - item_")
+		sb.AppendI64(i)
+		sb.Append("\n")
+		i += 1
+	}
+	sb.Append("multiline: >-\n")
+	i = 0
+	for i < 60 {
+		sb.Append("  paragraph line ")
+		sb.AppendI64(i)
+		sb.Append("\n")
+		i += 1
+	}
+	sb.Append("literal: |\n")
+	i = 0
+	for i < 60 {
+		sb.Append("  literal line ")
+		sb.AppendI64(i)
+		sb.Append("\n")
+		i += 1
+	}
+	sb.Append("quoted: \"start \\t \"\n")
+	let src = sb.Build()
+
+	let doc = MustParse(t, src)
+	t.Equal(doc.GetStringOr("entries.key_0", ""), "value_0")
+	t.Equal(doc.GetStringOr("entries.key_199", ""), "value_199")
+	t.Equal(doc.GetStringOr("items.0", ""), "item_0")
+	t.Equal(doc.GetStringOr("items.199", ""), "item_199")
+	let folded = doc.GetStringOr("multiline", "")
+	t.Assert(folded.Contains("paragraph line 0") && folded.Contains("paragraph line 59"), "large folded block scalar must contain all lines")
+	let literal = doc.GetStringOr("literal", "")
+	t.Assert(literal.Contains("literal line 0\n") && literal.Contains("literal line 59\n"), "large literal block scalar must contain all lines")
+	t.Equal(doc.GetStringOr("quoted", ""), "start \t ")
+
+	let formatted = Format(doc)
+	let reparsed = MustParse(t, formatted)
+	t.Assert(reparsed.Equals(doc), "large mapping/sequence Format round-trip must preserve values")
+}
+
+@Test
+fun TestLargeFlowCollectionsAndJsonBridgeBuffers(t: ^testing.Test) {
+	let flow = StringBuilder.New()
+	flow.Append("[")
+	var i = 0
+	for i < 150 {
+		if i > 0 {
+			flow.Append(", ")
+		}
+		if i % 3 == 0 {
+			flow.Append("\"q")
+			flow.AppendI64(i)
+			flow.Append("\\t\"")
+		} else if i % 3 == 1 {
+			flow.Append("{k")
+			flow.AppendI64(i)
+			flow.Append(": ")
+			flow.AppendI64(i)
+			flow.Append("}")
+		} else {
+			flow.Append("plain_")
+			flow.AppendI64(i)
+		}
+		i += 1
+	}
+	flow.Append("]")
+	let doc = MustParse(t, flow.Build())
+	let seq: List[Value] = match doc.AsSeq() {
+		.Some(xs) => xs
+		.None => {
+			t.Fail("expected flow sequence root")
+			[]
+		}
+	}
+	t.Equal(seq.Len(), 150)
+	t.Equal(doc.GetStringOr("0", ""), "q0\t")
+	t.Equal(doc.GetIntOr("1.k1", 0), 1)
+	t.Equal(doc.GetStringOr("2", ""), "plain_2")
+	t.Equal(doc.GetIntOr("148.k148", 0), 148)
+
+	let jsonText = ToJson(doc)
+	let fromJsonDoc = match FromJson(jsonText) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected FromJson error on large flow doc: " + e)
+			Value.Null
+		}
+	}
+	t.Assert(fromJsonDoc.Equals(doc), "large flow ToJson/FromJson round-trip mismatch")
+
+	let formatted = Format(doc)
+	let reparsed = MustParse(t, formatted)
+	t.Assert(reparsed.Equals(doc), "large flow Format round-trip mismatch")
+}
+
 @Bench
 fun BenchYamlParseAndFormat(b: ^testing.Bench) {
 	let sb = StringBuilder.New()

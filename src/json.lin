@@ -119,14 +119,14 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue {
 		}
 		.Str(s) => json.JsonValue.Str(s)
 		.Seq(items) => {
-			let arr: List[^json.JsonValue] = []
+			let arr: List[^json.JsonValue] = List[^json.JsonValue].WithCapacity(items.Len())
 			for item in items {
 				arr.Push(box ToJsonValue(item))
 			}
 			json.JsonValue.Arr(arr)
 		}
 		.Map(m) => {
-			let entries: List[json.JsonEntry] = []
+			let entries: List[json.JsonEntry] = List[json.JsonEntry].WithCapacity(m.Len())
 			let ks = SortedMapKeys(m)
 			for k in ks {
 				if let .Some(cv) = m.Get(k) {
@@ -147,7 +147,7 @@ pub fun FromJsonValue(jv: json.JsonValue) -> Value {
 		.Float(f) => .Float(f)
 		.Str(s) => .Str(s)
 		.Arr(items) => {
-			let out: List[Value] = []
+			let out: List[Value] = List[Value].WithCapacity(items.Len())
 			for item in items {
 				out.Push(FromJsonValue(*item))
 			}
@@ -217,27 +217,43 @@ def StrictJsonParser {
 		}
 		self.pos += 1
 		let contentStart = self.pos
-		var segStart = self.pos
-		var hasEscape = false
-		let sb = StringBuilder.New()
+
+		// Fast path: plain strings without escapes are returned as a zero-copy slice.
 		for self.pos < n {
 			let b = self.src.ByteAt(self.pos)
 			if b == b'"' {
 				let endPos = self.pos
 				self.pos += 1
-				if hasEscape {
-					if endPos > segStart {
-						sb.Append(self.src.Slice(segStart, endPos))
-					}
-					return .Ok(sb.Build())
-				}
 				return .Ok(self.src.Slice(contentStart, endPos))
 			}
 			if b < ESCAPE_CONTROL_LIMIT {
 				return .Err(FormatLineErr(self.line, "unescaped control character in JSON string"))
 			}
+			if b == b'\\' { break }
+			self.pos += 1
+		}
+		if self.pos >= n {
+			return .Err(FormatLineErr(startLine, "unterminated JSON string"))
+		}
+
+		// Escape present: materialize the decoded string in a builder.
+		self.pos = contentStart
+		let sb = StringBuilder.New()
+		var segStart = contentStart
+		for self.pos < n {
+			let b = self.src.ByteAt(self.pos)
+			if b == b'"' {
+				let endPos = self.pos
+				self.pos += 1
+				if endPos > segStart {
+					sb.Append(self.src.Slice(segStart, endPos))
+				}
+				return .Ok(sb.Build())
+			}
+			if b < ESCAPE_CONTROL_LIMIT {
+				return .Err(FormatLineErr(self.line, "unescaped control character in JSON string"))
+			}
 			if b == b'\\' {
-				hasEscape = true
 				if self.pos > segStart {
 					sb.Append(self.src.Slice(segStart, self.pos))
 				}

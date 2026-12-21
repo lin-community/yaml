@@ -42,6 +42,7 @@ struct YamlParser {
 	anchors: Map[String, Value]
 	activeAnchors: Set[String]
 	aliasCountBox: List[I64]
+	stateUsed: Bool
 }
 
 def YamlParser {
@@ -57,13 +58,17 @@ def YamlParser {
 			anchors: anchors
 			activeAnchors: active
 			aliasCountBox: countBox
+			stateUsed: false
 		}
 	}
 
 	fun ResetDocumentState(var self) {
-		let freshAnchors: Map[String, Value] = [:]
-		self.anchors = freshAnchors
-		self.activeAnchors = Set[String].New()
+		if self.stateUsed {
+			let freshAnchors: Map[String, Value] = [:]
+			self.anchors = freshAnchors
+			self.activeAnchors = Set[String].New()
+			self.stateUsed = false
+		}
 		self.aliasCountBox.Set(0, 0)
 	}
 
@@ -229,6 +234,7 @@ def YamlParser {
 			return .Err(FormatLineErr(lineNum, "cyclic nested anchor '&" + name + "'"))
 		}
 		self.activeAnchors.Add(name)
+		self.stateUsed = true
 		.Ok(true)
 	}
 
@@ -236,6 +242,7 @@ def YamlParser {
 		if name != "" {
 			_ = self.activeAnchors.Delete(name)
 			self.anchors.Set(name, val)
+			self.stateUsed = true
 		}
 	}
 
@@ -339,7 +346,7 @@ def YamlParser {
 		.Ok(code)
 	}
 
-	fun ConsumeFoldedQuotedNewlines(var self, minIndent: I64) -> String ! String {
+	fun ConsumeFoldedQuotedNewlines(var self, minIndent: I64, sb: StringBuilder) -> Bool ! String {
 		// Current byte at self.pos is '\n'.
 		self.AdvanceByte() // consume first '\n'
 		var emptyLines = 0
@@ -377,8 +384,12 @@ def YamlParser {
 			}
 			break
 		}
-		if emptyLines == 0 { return .Ok(" ") }
-		.Ok("\n".Repeat(emptyLines))
+		if emptyLines == 0 {
+			sb.AppendByte(b' ')
+		} else {
+			AppendNewlines(sb, emptyLines)
+		}
+		.Ok(true)
 	}
 
 	fun ParseSingleQuoted(var self, minIndent: I64) -> String ! String {
@@ -409,8 +420,7 @@ def YamlParser {
 					trimEnd -= 1
 				}
 				sb.Append(self.src.Slice(segStart, trimEnd))
-				let folded = try self.ConsumeFoldedQuotedNewlines(minIndent)
-				sb.Append(folded)
+				_ = try self.ConsumeFoldedQuotedNewlines(minIndent, sb)
 				segStart = self.pos
 				continue
 			}
@@ -423,22 +433,32 @@ def YamlParser {
 		let startLine = self.line
 		self.AdvanceByte() // '"'
 		let sb = StringBuilder.New()
-		var pendingWs = ""
-		var lastWasEscaped = false
+		let n = self.src.Len()
+		var pendingStart: I64 = -1
+		var pendingEnd: I64 = -1
+		var segStart = self.pos
 
-		for self.pos < self.src.Len() {
+		for self.pos < n {
 			let b = self.src.ByteAt(self.pos)
 			if IsHorizWs(b) {
+				if segStart < self.pos {
+					sb.Append(self.src.Slice(segStart, self.pos))
+				}
 				let wsStart = self.pos
-				for self.pos < self.src.Len() && IsHorizWs(self.src.ByteAt(self.pos)) {
+				for self.pos < n && IsHorizWs(self.src.ByteAt(self.pos)) {
 					self.AdvanceByte()
 				}
-				pendingWs = pendingWs + self.src.Slice(wsStart, self.pos)
+				pendingStart = wsStart
+				pendingEnd = self.pos
+				segStart = self.pos
 				continue
 			}
 			if b == b'"' {
-				if pendingWs.Len() > 0 {
-					sb.Append(pendingWs)
+				if segStart < self.pos {
+					sb.Append(self.src.Slice(segStart, self.pos))
+				}
+				if pendingStart >= 0 {
+					sb.Append(self.src.Slice(pendingStart, pendingEnd))
 				}
 				self.AdvanceByte()
 				return .Ok(sb.Build())
@@ -446,35 +466,38 @@ def YamlParser {
 			if b == b'\n' {
 				// Unescaped line break: discard unescaped trailing horizontal whitespace on this line,
 				// but preserve whitespace that came directly from an escape like `\t` or `\ `.
-				if lastWasEscaped && pendingWs.Len() > 0 {
+				if segStart < self.pos {
+					sb.Append(self.src.Slice(segStart, self.pos))
 				}
-				// pendingWs consists only of unescaped ws collected after the escape, so discard pendingWs.
-				pendingWs = ""
-				lastWasEscaped = false
-				let folded = try self.ConsumeFoldedQuotedNewlines(minIndent)
-				sb.Append(folded)
+				pendingStart = -1
+				pendingEnd = -1
+				_ = try self.ConsumeFoldedQuotedNewlines(minIndent, sb)
+				segStart = self.pos
 				continue
 			}
-			if pendingWs.Len() > 0 {
-				sb.Append(pendingWs)
-				pendingWs = ""
+			if pendingStart >= 0 {
+				sb.Append(self.src.Slice(pendingStart, pendingEnd))
+				pendingStart = -1
+				pendingEnd = -1
 			}
 			if b == b'\\' {
+				if segStart < self.pos {
+					sb.Append(self.src.Slice(segStart, self.pos))
+				}
 				self.AdvanceByte() // '\\'
-				if self.pos >= self.src.Len() {
+				if self.pos >= n {
 					return .Err(FormatLineErr(startLine, "unterminated escape sequence in double-quoted string"))
 				}
 				let esc = self.src.ByteAt(self.pos)
 				if esc == b'\n' {
 					// Escaped line continuation: omit line break and leading whitespace on next line(s).
 					self.AdvanceByte()
-					for self.pos < self.src.Len() && IsHorizWs(self.src.ByteAt(self.pos)) {
+					for self.pos < n && IsHorizWs(self.src.ByteAt(self.pos)) {
 						self.AdvanceByte()
 					}
-					lastWasEscaped = false
+					segStart = self.pos
 					continue
 				}
-				lastWasEscaped = true
 				if esc == b'0' {
 					sb.AppendByte(0 as U8)
 					self.AdvanceByte()
@@ -545,7 +568,7 @@ def YamlParser {
 					self.AdvanceByte()
 					let code = try self.ParseHexEscapeCode(4)
 					if code >= 0xD800 && code <= 0xDBFF {
-						if self.pos + 2 <= self.src.Len() && self.src.ByteAt(self.pos) == b'\\' && self.src.ByteAt(self.pos + 1) == b'u' {
+						if self.pos + 2 <= n && self.src.ByteAt(self.pos) == b'\\' && self.src.ByteAt(self.pos + 1) == b'u' {
 							self.AdvanceCount(2)
 							let low = try self.ParseHexEscapeCode(4)
 							if low < 0xDC00 || low > 0xDFFF {
@@ -575,10 +598,10 @@ def YamlParser {
 				} else {
 					return .Err(FormatLineErr(self.line, "unknown escape sequence '\\" + self.src.Slice(self.pos, self.pos + 1) + "'"))
 				}
+				segStart = self.pos
 				continue
 			}
-			lastWasEscaped = false
-			sb.AppendByte(b)
+			// Ordinary byte: keep extending the contiguous literal run.
 			self.AdvanceByte()
 		}
 		.Err(FormatLineErr(startLine, "unterminated double-quoted string"))
@@ -892,9 +915,8 @@ def YamlParser {
 	fun ParseBlockPlainScalar(var self, minIndent: I64) -> String ! String {
 		let firstScan = try self.ScanBlockPlainSegmentOnLine()
 		if firstScan.hadComment { return .Ok(firstScan.seg) }
-		let sb = StringBuilder.New()
-		sb.Append(firstScan.seg)
 		let n = self.src.Len()
+		var sb: ?StringBuilder = .None
 
 		for self.pos < n {
 			var p = self.pos
@@ -957,17 +979,35 @@ def YamlParser {
 				return .Err(FormatLineErr(self.line, "unexpected mapping entry inside multiline plain scalar"))
 			}
 
-			if emptyLines == 0 {
-				sb.AppendByte(b' ')
-			} else {
-				sb.Append("\n".Repeat(emptyLines))
-			}
 			let nextScan = try self.ScanBlockPlainSegmentOnLine()
-			sb.Append(nextScan.seg)
+			match sb {
+				.Some(builder) => {
+					if emptyLines == 0 {
+						builder.AppendByte(b' ')
+					} else {
+						AppendNewlines(builder, emptyLines)
+					}
+					builder.Append(nextScan.seg)
+				}
+				.None => {
+					let builder = StringBuilder.New()
+					builder.Append(firstScan.seg)
+					if emptyLines == 0 {
+						builder.AppendByte(b' ')
+					} else {
+						AppendNewlines(builder, emptyLines)
+					}
+					builder.Append(nextScan.seg)
+					sb = .Some(builder)
+				}
+			}
 			if nextScan.hadComment { break }
 		}
 
-		.Ok(sb.Build())
+		match sb {
+			.Some(builder) => .Ok(builder.Build())
+			.None => .Ok(firstScan.seg)
+		}
 	}
 
 	// --- Block Collections & Nodes ---
@@ -1298,8 +1338,9 @@ def YamlParser {
 	}
 
 	fun ParseFlowPlainScalar(var self, minIndent: I64) -> String ! String {
-		let sb = StringBuilder.New()
+		var sb: ?StringBuilder = .None
 		var firstLine = true
+		var firstSeg = ""
 
 		for self.pos < self.src.Len() {
 			let segStart = self.pos
@@ -1313,9 +1354,15 @@ def YamlParser {
 				self.AdvanceByte()
 			}
 			let seg = self.src.Slice(segStart, self.pos).TrimRight()
-			if firstLine && seg.Len() == 0 { return .Ok("") }
-			sb.Append(seg)
-			firstLine = false
+			if firstLine {
+				if seg.Len() == 0 { return .Ok("") }
+				firstSeg = seg
+				firstLine = false
+			} else {
+				if let .Some(builder) = sb {
+					builder.Append(seg)
+				}
+			}
 
 			if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b'\n' { break }
 
@@ -1365,14 +1412,26 @@ def YamlParser {
 			self.pos = p
 			self.line = curLine
 			self.col = 1
+			let builder = match sb {
+				.Some(b) => b
+				.None => {
+					let b = StringBuilder.New()
+					b.Append(firstSeg)
+					sb = .Some(b)
+					b
+				}
+			}
 			if emptyLines == 0 {
-				sb.AppendByte(b' ')
+				builder.AppendByte(b' ')
 			} else {
-				sb.Append("\n".Repeat(emptyLines))
+				AppendNewlines(builder, emptyLines)
 			}
 		}
 
-		.Ok(sb.Build())
+		match sb {
+			.Some(builder) => .Ok(builder.Build())
+			.None => .Ok(firstSeg)
+		}
 	}
 
 	fun ParseFlowNodeWithFlag(var self, minIndent: I64, depth: I64) -> FlowNodeResult ! String {
@@ -1590,7 +1649,7 @@ def YamlParser {
 	}
 
 	fun ParseStream(var self, allowMultiple: Bool) -> List[Value] ! String {
-		let docs: List[Value] = []
+		let docs: List[Value] = List[Value].WithCapacity(1)
 		var sawDirectives = false
 
 		for self.pos < self.src.Len() {
@@ -1691,7 +1750,11 @@ fun AssembleBlockScalarLines(lines: List[String], isFolded: Bool, chomp: ChompMo
 
 	if lastNonEmpty < 0 {
 		match chomp {
-			.Keep => return .Ok("\n".Repeat(lines.Len()))
+			.Keep => {
+				let sb = StringBuilder.New()
+				AppendNewlines(sb, lines.Len())
+				return .Ok(sb.Build())
+			}
 			_ => return .Ok("")
 		}
 	}
@@ -1716,7 +1779,7 @@ fun AssembleBlockScalarLines(lines: List[String], isFolded: Bool, chomp: ChompMo
 			if s.Len() > 0 {
 				if prevNonEmptyIdx < 0 {
 					if i > 0 {
-						sb.Append("\n".Repeat(i))
+						AppendNewlines(sb, i)
 					}
 					sb.Append(s)
 				} else {
@@ -1728,10 +1791,10 @@ fun AssembleBlockScalarLines(lines: List[String], isFolded: Bool, chomp: ChompMo
 						if emptyBetween == 0 {
 							sb.AppendByte(b' ')
 						} else {
-							sb.Append("\n".Repeat(emptyBetween))
+							AppendNewlines(sb, emptyBetween)
 						}
 					} else {
-						sb.Append("\n".Repeat(emptyBetween + 1))
+						AppendNewlines(sb, emptyBetween + 1)
 					}
 					sb.Append(s)
 				}
@@ -1747,7 +1810,7 @@ fun AssembleBlockScalarLines(lines: List[String], isFolded: Bool, chomp: ChompMo
 		.Keep => {
 			sb.AppendByte(b'\n')
 			if trailingEmpty > 0 {
-				sb.Append("\n".Repeat(trailingEmpty))
+				AppendNewlines(sb, trailingEmpty)
 			}
 		}
 	}

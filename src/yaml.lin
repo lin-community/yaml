@@ -22,6 +22,38 @@ const UTF8_BOM_2: U8 = 0xBF as U8
 const UTF8_BOM_LEN: I64 = 3
 const ESCAPE_CONTROL_LIMIT: U8 = 0x20 as U8
 const DELETE_CHAR: U8 = 0x7F as U8
+const SPACE_CHUNK: String = "                "
+const NEWLINE_CHUNK: String = "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+
+fun AppendSpaces(sb: StringBuilder, count: I64) {
+	if count <= 0 { return }
+	let chunkLen = SPACE_CHUNK.Len()
+	let full = count / chunkLen
+	var i = 0
+	for i < full {
+		sb.Append(SPACE_CHUNK)
+		i += 1
+	}
+	let rem = count - full * chunkLen
+	if rem > 0 {
+		sb.Append(SPACE_CHUNK.Slice(0, rem))
+	}
+}
+
+fun AppendNewlines(sb: StringBuilder, count: I64) {
+	if count <= 0 { return }
+	let chunkLen = NEWLINE_CHUNK.Len()
+	let full = count / chunkLen
+	var i = 0
+	for i < full {
+		sb.Append(NEWLINE_CHUNK)
+		i += 1
+	}
+	let rem = count - full * chunkLen
+	if rem > 0 {
+		sb.Append(NEWLINE_CHUNK.Slice(0, rem))
+	}
+}
 
 fun FormatLineErr(lineNum: I64, msg: String) -> String {
 	"yaml: line " + lineNum.ToString() + ": " + msg
@@ -87,7 +119,7 @@ fun CloneValueCounted(v: Value, countBox: List[I64], lineNum: I64) -> Value ! St
 		.Float(f) => .Ok(.Float(f))
 		.Str(s) => .Ok(.Str(s))
 		.Seq(items) => {
-			let out: List[Value] = []
+			let out: List[Value] = List[Value].WithCapacity(items.Len())
 			for item in items {
 				let cloned = try CloneValueCounted(item, cb, lineNum)
 				out.Push(cloned)

@@ -77,9 +77,8 @@ fun CanEmitBlockLiteral(s: String) -> Bool {
 	true
 }
 
-fun FormatDoubleQuotedYaml(s: String) -> String {
+fun EmitDoubleQuotedYaml(sb: StringBuilder, s: String) {
 	let hex = "0123456789ABCDEF"
-	let sb = StringBuilder.New()
 	sb.AppendByte(b'"')
 	let n = s.Len()
 	var segStart = 0
@@ -126,12 +125,14 @@ fun FormatDoubleQuotedYaml(s: String) -> String {
 		sb.Append(s.Slice(segStart, n))
 	}
 	sb.AppendByte(b'"')
-	sb.Build()
 }
 
-fun FormatYamlKey(k: String) -> String {
-	if CanEmitPlainYamlScalar(k, true) { return k }
-	FormatDoubleQuotedYaml(k)
+fun EmitYamlKey(sb: StringBuilder, k: String) {
+	if CanEmitPlainYamlScalar(k, true) {
+		sb.Append(k)
+	} else {
+		EmitDoubleQuotedYaml(sb, k)
+	}
 }
 
 fun EmitBlockLiteralString(sb: StringBuilder, s: String, contentIndent: I64) {
@@ -142,14 +143,13 @@ fun EmitBlockLiteralString(sb: StringBuilder, s: String, contentIndent: I64) {
 		sb.Append("|-\n")
 	}
 	let body = if endsNl { s.Slice(0, s.Len() - 1) } else { s }
-	let pad = " ".Repeat(contentIndent)
 	var lineStart = 0
 	let n = body.Len()
 	var i = 0
 	for i <= n {
 		if i == n || body.ByteAt(i) == b'\n' {
 			if i > lineStart {
-				sb.Append(pad)
+				AppendSpaces(sb, contentIndent)
 				sb.Append(body.Slice(lineStart, i))
 			}
 			sb.AppendByte(b'\n')
@@ -196,7 +196,7 @@ fun EmitInlineYamlNode(sb: StringBuilder, v: Value, blockContentIndent: I64) {
 				sb.Append(s)
 				sb.AppendByte(b'\n')
 			} else {
-				sb.Append(FormatDoubleQuotedYaml(s))
+				EmitDoubleQuotedYaml(sb, s)
 				sb.AppendByte(b'\n')
 			}
 		}
@@ -205,9 +205,14 @@ fun EmitInlineYamlNode(sb: StringBuilder, v: Value, blockContentIndent: I64) {
 	}
 }
 
-fun EmitMapEntry(sb: StringBuilder, prefix: String, keyIndent: I64, k: String, val: Value) {
-	sb.Append(prefix)
-	sb.Append(FormatYamlKey(k))
+fun EmitMapEntry(sb: StringBuilder, keyIndent: I64, seqFirst: Bool, k: String, val: Value) {
+	if seqFirst {
+		AppendSpaces(sb, keyIndent - 2)
+		sb.Append("- ")
+	} else {
+		AppendSpaces(sb, keyIndent)
+	}
+	EmitYamlKey(sb, k)
 	sb.AppendByte(b':')
 	if IsInlineYamlNode(val) {
 		sb.AppendByte(b' ')
@@ -223,21 +228,18 @@ fun EmitMapEntry(sb: StringBuilder, prefix: String, keyIndent: I64, k: String, v
 }
 
 fun EmitBlockMap(sb: StringBuilder, m: Map[String, Value], indent: I64) {
-	let pad = " ".Repeat(indent)
 	let ks = SortedMapKeys(m)
 	for k in ks {
 		if let .Some(val) = m.Get(k) {
-			EmitMapEntry(sb, pad, indent, k, val)
+			EmitMapEntry(sb, indent, false, k, val)
 		}
 	}
 }
 
 fun EmitBlockSeq(sb: StringBuilder, items: List[Value], indent: I64) {
-	let pad = " ".Repeat(indent)
-	let childPad = " ".Repeat(indent + 2)
 	for item in items {
 		if IsInlineYamlNode(item) {
-			sb.Append(pad)
+			AppendSpaces(sb, indent)
 			sb.Append("- ")
 			EmitInlineYamlNode(sb, item, indent + 2)
 		} else {
@@ -248,16 +250,16 @@ fun EmitBlockSeq(sb: StringBuilder, items: List[Value], indent: I64) {
 					for k in ks {
 						if let .Some(val) = m.Get(k) {
 							if idx == 0 {
-								EmitMapEntry(sb, pad + "- ", indent + 2, k, val)
+								EmitMapEntry(sb, indent + 2, true, k, val)
 							} else {
-								EmitMapEntry(sb, childPad, indent + 2, k, val)
+								EmitMapEntry(sb, indent + 2, false, k, val)
 							}
 							idx += 1
 						}
 					}
 				}
 				.Seq(subSeq) => {
-					sb.Append(pad)
+					AppendSpaces(sb, indent)
 					sb.Append("-\n")
 					EmitBlockSeq(sb, subSeq, indent + 2)
 				}
@@ -267,9 +269,7 @@ fun EmitBlockSeq(sb: StringBuilder, items: List[Value], indent: I64) {
 	}
 }
 
-/// Serializes a `Value` into clean, deterministic block YAML 1.2 text.
-pub fun Format(v: Value) -> String {
-	let sb = StringBuilder.New()
+fun EmitDocument(sb: StringBuilder, v: Value) {
 	if IsInlineYamlNode(v) {
 		EmitInlineYamlNode(sb, v, 2)
 	} else {
@@ -279,6 +279,12 @@ pub fun Format(v: Value) -> String {
 			_ => {}
 		}
 	}
+}
+
+/// Serializes a `Value` into clean, deterministic block YAML 1.2 text.
+pub fun Format(v: Value) -> String {
+	let sb = StringBuilder.New()
+	EmitDocument(sb, v)
 	sb.Build()
 }
 
@@ -289,7 +295,7 @@ pub fun FormatAll(docs: List[Value]) -> String {
 	var i = 0
 	for i < docs.Len() {
 		sb.Append("---\n")
-		sb.Append(Format(docs[i]))
+		EmitDocument(sb, docs[i])
 		i += 1
 	}
 	sb.Build()
