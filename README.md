@@ -28,7 +28,7 @@ Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, deterministic block
 
 ```toml
 [dependencies]
-"lin-community/yaml" = "0.1.1"
+"lin-community/yaml" = "0.1.3"
 ```
 
 ```bash
