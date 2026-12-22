@@ -537,7 +537,7 @@ def YamlParser {
 				} else if esc == b'x' {
 					self.AdvanceByte()
 					let code = try self.ParseHexEscapeCode(2)
-					match Char.FromCode(code) {
+					match Char.FromCode(code as U32) {
 						.Some(ch) => sb.AppendChar(ch)
 						.None => return .Err(FormatLineErr(self.line, "invalid \\x escape code"))
 					}
@@ -552,7 +552,7 @@ def YamlParser {
 								return .Err(FormatLineErr(self.line, "invalid UTF-16 low surrogate in \\u escape"))
 							}
 							let combined = 0x10000 + (code - 0xD800 << 10) + (low - 0xDC00)
-							match Char.FromCode(combined) {
+							match Char.FromCode(combined as U32) {
 								.Some(ch) => sb.AppendChar(ch)
 								.None => return .Err(FormatLineErr(self.line, "invalid Unicode surrogate pair"))
 							}
@@ -560,7 +560,7 @@ def YamlParser {
 							return .Err(FormatLineErr(self.line, "unpaired UTF-16 high surrogate in \\u escape"))
 						}
 					} else {
-						match Char.FromCode(code) {
+						match Char.FromCode(code as U32) {
 							.Some(ch) => sb.AppendChar(ch)
 							.None => return .Err(FormatLineErr(self.line, "invalid Unicode scalar in \\u escape"))
 						}
@@ -568,7 +568,7 @@ def YamlParser {
 				} else if esc == b'U' {
 					self.AdvanceByte()
 					let code = try self.ParseHexEscapeCode(8)
-					match Char.FromCode(code) {
+					match Char.FromCode(code as U32) {
 						.Some(ch) => sb.AppendChar(ch)
 						.None => return .Err(FormatLineErr(self.line, "invalid Unicode scalar in \\U escape"))
 					}

@@ -551,12 +551,12 @@ fun TestJsonBridgeStdJsonAndStrictRfc8259(t: ^testing.Test) {
 
 	// Bridge to std.json.JsonValue and back
 	let jv = ToJsonValue(val)
-	match *jv.Get("app") {
-		.Str(s) => t.Equal(s, "lin-yaml")
+	match jv.Get("app") {
+		.Some(.Str(s)) => t.Equal(s, "lin-yaml")
 		_ => t.Fail("expected JsonValue.Str for app")
 	}
-	match *jv.Get("port") {
-		.Int(n) => t.Equal(n, 8080)
+	match jv.Get("port") {
+		.Some(.Int(n)) => t.Equal(n, 8080)
 		_ => t.Fail("expected JsonValue.Int for port")
 	}
 	let roundFromJv = FromJsonValue(jv)
@@ -815,8 +815,14 @@ fun TestCrlfInputMultiDocAnchorsBlockIndentAndCyclicAlias(t: ^testing.Test) {
 
 @Test
 fun TestFromJsonValueFloatBridgeRegression(t: ^testing.Test) {
-	let jv = json.JsonValue.Parse("{\"pi\":3.25,\"nested\":[1.5,2],\"name\":\"lin\"}")
-	let yv = FromJsonValue(*jv)
+	let jv = match json.JsonValue.Parse("{\"pi\":3.25,\"nested\":[1.5,2],\"name\":\"lin\"}") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected json.Parse error: " + e.ToString())
+			json.JsonValue.Null
+		}
+	}
+	let yv = FromJsonValue(jv)
 	t.Equal(yv.TypeName(), "map")
 	t.Equal(yv.GetFloatOr("pi", 0.0), 3.25)
 	t.Equal(yv.GetFloatOr("nested.0", 0.0), 1.5)
@@ -825,7 +831,7 @@ fun TestFromJsonValueFloatBridgeRegression(t: ^testing.Test) {
 
 	// std.json Value -> yaml.Value -> std.json Value round-trip preserves Float
 	let back = ToJsonValue(yv)
-	t.Equal(back.Stringify(), "{\"name\":\"lin\",\"nested\":[1.5,2],\"pi\":3.25}")
+	t.Equal(back.StringifyWith(json.StringifyOptions{ sortKeys: true }), "{\"name\":\"lin\",\"nested\":[1.5,2],\"pi\":3.25}")
 }
 
 @Bench

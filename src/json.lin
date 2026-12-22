@@ -119,18 +119,18 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue {
 		}
 		.Str(s) => json.JsonValue.Str(s)
 		.Seq(items) => {
-			let arr: List[^json.JsonValue] = []
+			let arr: List[json.JsonValue] = []
 			for item in items {
-				arr.Push(box ToJsonValue(item))
+				arr.Push(ToJsonValue(item))
 			}
 			json.JsonValue.Arr(arr)
 		}
 		.Map(m) => {
-			let entries: List[json.JsonEntry] = []
+			var entries: Map[String, json.JsonValue] = [:]
 			let ks = SortedMapKeys(m)
 			for k in ks {
 				if let .Some(cv) = m.Get(k) {
-					entries.Push(json.JsonEntry{ key: k; val: box ToJsonValue(cv) })
+					entries.Set(k, ToJsonValue(cv))
 				}
 			}
 			json.JsonValue.Obj(entries)
@@ -149,14 +149,14 @@ pub fun FromJsonValue(jv: json.JsonValue) -> Value {
 		.Arr(items) => {
 			let out: List[Value] = []
 			for item in items {
-				out.Push(FromJsonValue(*item))
+				out.Push(FromJsonValue(item))
 			}
 			.Seq(out)
 		}
 		.Obj(entries) => {
 			var out: Map[String, Value] = [:]
-			for e in entries {
-				out.Set(e.key, FromJsonValue(*e.val))
+			for k, v in entries {
+				out.Set(k, FromJsonValue(v))
 			}
 			.Map(out)
 		}
@@ -273,7 +273,7 @@ def StrictJsonParser {
 								return .Err(FormatLineErr(self.line, "invalid UTF-16 low surrogate in JSON string"))
 							}
 							let combined = 0x10000 + (code - 0xD800 << 10) + (low - 0xDC00)
-							match Char.FromCode(combined) {
+							match Char.FromCode(combined as U32) {
 								.Some(ch) => sb.AppendChar(ch)
 								.None => return .Err(FormatLineErr(self.line, "invalid Unicode code point in JSON string"))
 							}
@@ -281,7 +281,7 @@ def StrictJsonParser {
 							return .Err(FormatLineErr(self.line, "unpaired UTF-16 high surrogate in JSON string"))
 						}
 					} else {
-						match Char.FromCode(code) {
+						match Char.FromCode(code as U32) {
 							.Some(ch) => sb.AppendChar(ch)
 							.None => return .Err(FormatLineErr(self.line, "invalid Unicode code point in JSON string"))
 						}
