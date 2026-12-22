@@ -551,12 +551,12 @@ fun TestJsonBridgeStdJsonAndStrictRfc8259(t: ^testing.Test) {
 
 	// Bridge to std.json.JsonValue and back
 	let jv = ToJsonValue(val)
-	match *jv.Get("app") {
-		.Str(s) => t.Equal(s, "lin-yaml")
+	match jv.Get("app") {
+		.Some(.Str(s)) => t.Equal(s, "lin-yaml")
 		_ => t.Fail("expected JsonValue.Str for app")
 	}
-	match *jv.Get("port") {
-		.Int(n) => t.Equal(n, 8080)
+	match jv.Get("port") {
+		.Some(.Int(n)) => t.Equal(n, 8080)
 		_ => t.Fail("expected JsonValue.Int for port")
 	}
 	let roundFromJv = FromJsonValue(jv)
@@ -570,7 +570,7 @@ fun TestJsonBridgeStdJsonAndStrictRfc8259(t: ^testing.Test) {
 	let fromJsonVal: Value = match FromJson(jsonText) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("unexpected FromJson error: " + e)
+			t.Fail("unexpected FromJson error: " + e.ToString())
 			Value.Null
 		}
 	}
@@ -815,8 +815,14 @@ fun TestCrlfInputMultiDocAnchorsBlockIndentAndCyclicAlias(t: ^testing.Test) {
 
 @Test
 fun TestFromJsonValueFloatBridgeRegression(t: ^testing.Test) {
-	let jv = json.JsonValue.Parse("{\"pi\":3.25,\"nested\":[1.5,2],\"name\":\"lin\"}")
-	let yv = FromJsonValue(*jv)
+	let jv = match json.JsonValue.Parse("{\"pi\":3.25,\"nested\":[1.5,2],\"name\":\"lin\"}") {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected std.json parse error: " + e.ToString())
+			json.JsonValue.Null
+		}
+	}
+	let yv = FromJsonValue(jv)
 	t.Equal(yv.TypeName(), "map")
 	t.Equal(yv.GetFloatOr("pi", 0.0), 3.25)
 	t.Equal(yv.GetFloatOr("nested.0", 0.0), 1.5)
@@ -825,7 +831,7 @@ fun TestFromJsonValueFloatBridgeRegression(t: ^testing.Test) {
 
 	// std.json Value -> yaml.Value -> std.json Value round-trip preserves Float
 	let back = ToJsonValue(yv)
-	t.Equal(back.Stringify(), "{\"name\":\"lin\",\"nested\":[1.5,2],\"pi\":3.25}")
+	t.Equal(back.StringifyWith(json.StringifyOptions{ sortKeys: true }), "{\"name\":\"lin\",\"nested\":[1.5,2],\"pi\":3.25}")
 }
 
 @Test
@@ -928,7 +934,7 @@ fun TestLargeFlowCollectionsAndJsonBridgeBuffers(t: ^testing.Test) {
 	let fromJsonDoc = match FromJson(jsonText) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("unexpected FromJson error on large flow doc: " + e)
+			t.Fail("unexpected FromJson error on large flow doc: " + e.ToString())
 			Value.Null
 		}
 	}
@@ -939,65 +945,158 @@ fun TestLargeFlowCollectionsAndJsonBridgeBuffers(t: ^testing.Test) {
 	t.Assert(reparsed.Equals(doc), "large flow Format round-trip mismatch")
 }
 
-@Bench
-fun BenchYamlParseAndFormat(b: ^testing.Bench) {
-	let sb = StringBuilder.New()
-	sb.Append("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: lin-gateway\n  labels:\n    app: gateway\n    tier: backend\n")
-	sb.Append("spec:\n  replicas: 3\n  containers:\n")
-	var i: I64 = 0
-	for i < 20 {
-		sb.Append("    - name: container-")
-		sb.AppendI64(i)
-		sb.Append("\n      image: ghcr.io/lin-community/svc:")
-		sb.AppendI64(i)
-		sb.Append("\n      ports:\n        - containerPort: 8080\n          protocol: TCP\n")
+fun ExpectFromJsonErrKind(t: ^testing.Test, src: String, expectedKind: String, label: String) {
+	match FromJson(src) {
+		.Ok(_) => t.Fail("expected FromJson error for " + label)
+		.Err(e) => {
+			t.Equal(e.kind, expectedKind)
+			t.Assert(e.message.Len() > 0, label + ": expected non-empty structured error message")
+			t.Assert(e.line >= 1, label + ": expected 1-based line in structured error")
+		}
+	}
+}
+
+@Test
+fun TestFromJsonPrettyPrintedRoundTrip(t: ^testing.Test) {
+	let pretty = """
+		{
+		  "service": {
+		    "name": "api",
+		    "port": 8080
+		  },
+		  "enabled": true,
+		  "ratio": 0.5,
+		  "tags": [
+		    "a",
+		    "b"
+		  ],
+		  "nothing": null
+		}
+		"""
+	let v = match FromJson(pretty) {
+		.Ok(x) => x
+		.Err(e) => {
+			t.Fail("pretty-printed JSON must parse: " + e.ToString())
+			Value.Null
+		}
+	}
+	t.Equal(v.GetStringOr("service.name", ""), "api")
+	t.Equal(v.GetIntOr("service.port", 0), 8080)
+	t.Equal(v.GetBoolOr("enabled", false), true)
+	t.Equal(v.GetFloatOr("ratio", 0.0), 0.5)
+	t.Equal(v.GetStringOr("tags.0", ""), "a")
+	t.Equal(v.GetStringOr("tags.1", ""), "b")
+	t.Assert(match v.GetPath("nothing") {
+		.Some(x) => x.IsNull()
+		.None => false
+	})
+}
+
+@Test
+fun TestFromJsonStrictAdversarialRejections(t: ^testing.Test) {
+	ExpectFromJsonErrKind(t, "{\"a\":1,\"a\":2}", "duplicate key", "duplicate object keys")
+	ExpectFromJsonErrKind(t, "[1,]", "unexpected token", "trailing comma in array")
+	ExpectFromJsonErrKind(t, "{\"a\":1,}", "unexpected token", "trailing comma in object")
+	ExpectFromJsonErrKind(t, "{a:1}", "unexpected token", "unquoted object key")
+	ExpectFromJsonErrKind(t, "{\"a\":1} extra", "trailing characters", "trailing garbage")
+
+	let ctrlSb = StringBuilder.New()
+	ctrlSb.Append("{\"a\":\"x")
+	ctrlSb.AppendByte(0x01 as U8)
+	ctrlSb.Append("\"}")
+	ExpectFromJsonErrKind(t, ctrlSb.Build(), "invalid string", "raw control character 0x01")
+
+	// Structured error carries accurate 1-based line for pretty input.
+	match FromJson("{\n  \"a\": [1,]\n}") {
+		.Ok(_) => t.Fail("expected multi-line trailing comma rejection")
+		.Err(e) => {
+			t.Equal(e.line, 2)
+			t.Equal(e.kind, "unexpected token")
+			t.Assert(e.ToString().Contains("line 2:"), "expected formatted line in YamlError: " + e.ToString())
+		}
+	}
+
+	// Structured YamlError defaults keep simple literal construction source-compatible.
+	let err = YamlError{ kind: "test"; message: "boom" }
+	t.Equal(err.line, 1)
+	t.Equal(err.offset, -1)
+	t.Assert(err.ToString().Contains("boom"), "YamlError.ToString must include message")
+}
+
+@Test
+fun TestToJsonDeterministicMultiKeyOrder(t: ^testing.Test) {
+	var m: Map[String, Value] = [:]
+	m.Set("zeta", .Int(4))
+	m.Set("alpha", .Int(1))
+	m.Set("mu", .Int(3))
+	m.Set("beta", .Int(2))
+	let first = ToJson(.Map(m))
+	let expected = "{\"alpha\":1,\"beta\":2,\"mu\":3,\"zeta\":4}"
+	t.Equal(first, expected)
+	var i = 0
+	for i < 5 {
+		t.Equal(ToJson(.Map(m)), expected)
 		i += 1
 	}
-	let src = sb.Build()
-	let parsed: Value = match Parse(src) {
-		.Ok(v) => v
-		.Err(_) => Value.Null
+
+	var nested: Map[String, Value] = [:]
+	nested.Set("y", .Bool(true))
+	nested.Set("x", .Null)
+	var root: Map[String, Value] = [:]
+	root.Set("second", .Seq([.Int(3), .Int(2), .Int(1)]))
+	root.Set("first", .Map(nested))
+	t.Equal(ToJson(.Map(root)), "{\"first\":{\"x\":null,\"y\":true},\"second\":[3,2,1]}")
+}
+
+@Test
+fun TestParseNoTrimScalarAudit(t: ^testing.Test) {
+	let doc = MustParse(t, "a:   42   \nb: 4 2\nc:   3.14   \nd: 0x2A\nitems: [10, 20]\n")
+	t.Equal(doc.GetIntOr("a", 0), 42)
+	t.Equal(doc.GetStringOr("b", ""), "4 2")
+	t.Equal(doc.GetFloatOr("c", 0.0), 3.14)
+	t.Equal(doc.GetIntOr("d", 0), 42)
+	t.Equal(doc.GetIntOr("items.1", 0), 20)
+	// Quoted whitespace stays a string; only syntactic plain-scalar padding is stripped.
+	let quotedDoc = MustParse(t, "q: '  42  '\n")
+	t.Equal(quotedDoc.GetStringOr("q", ""), "  42  ")
+	t.Assert(match quotedDoc.GetInt("q") {
+		.Some(_) => false
+		.None => true
+	})
+	// Explicit !!int tag rejects embedded whitespace rather than trimming it.
+	t.Assert(match Parse("!!int ' 42 '") {
+		.Ok(_) => false
+		.Err(_) => true
+	})
+}
+
+@Test
+fun TestFromJsonEmptyInvalidUtf8AndBomBoundaries(t: ^testing.Test) {
+	// Empty input is rejected as a structured empty-input error.
+	ExpectFromJsonErrKind(t, "", "empty input", "empty JSON input")
+
+	// Invalid UTF-8 bytes are rejected before std.json parsing.
+	let badUtf8 = StringBuilder.New()
+	badUtf8.Append("{\"a\":\"")
+	badUtf8.AppendByte(0xFF as U8)
+	badUtf8.Append("\"}")
+	match FromJson(badUtf8.Build()) {
+		.Ok(_) => t.Fail("expected invalid UTF-8 rejection")
+		.Err(e) => {
+			t.Equal(e.kind, "InvalidUtf8")
+			t.Equal(e.line, 1)
+			t.Equal(e.offset, 0)
+		}
 	}
-	let formatted = parsed.Format()
 
-	b.Run("parse_k8s_like", (sb2) => {
-		sb2.SetBytes(src.Len())
-		sb2.Iter(() => {
-			match Parse(src) {
-
-				.Ok(v) => sb2.Keep(v.TypeName().Len())
-				.Err(_) => {}
-			}
-		})
-	})
-
-	b.Run("format_k8s_like", (sb2) => {
-		sb2.SetBytes(src.Len())
-		sb2.Iter(() => {
-			let out = parsed.Format()
-			sb2.Keep(out.Len())
-		})
-	})
-
-	b.Run("to_json", (sb2) => {
-		sb2.SetBytes(src.Len())
-		sb2.Iter(() => {
-			let out = parsed.ToJson()
-			sb2.Keep(out.Len())
-		})
-	})
-
-	b.Run("from_json", (sb2) => {
-		let j = parsed.ToJson()
-		sb2.SetBytes(j.Len())
-		sb2.Iter(() => {
-			match FromJson(j) {
-
-				.Ok(v) => sb2.Keep(v.TypeName().Len())
-				.Err(_) => {}
-			}
-		})
-	})
-
-	_ = formatted
+	// A leading UTF-8 BOM is stripped before strict RFC 8259 parsing.
+	let bomJson = StringBuilder.New()
+	bomJson.AppendByte(0xEF as U8)
+	bomJson.AppendByte(0xBB as U8)
+	bomJson.AppendByte(0xBF as U8)
+	bomJson.Append("{\"ok\":true}")
+	match FromJson(bomJson.Build()) {
+		.Ok(v) => t.Equal(v.GetBoolOr("ok", false), true)
+		.Err(e) => t.Fail("BOM-prefixed JSON must parse: " + e.ToString())
+	}
 }

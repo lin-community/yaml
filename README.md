@@ -19,14 +19,16 @@ Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, deterministic block
   - Rejects tab indentation in YAML blocks with clear 1-based line-number diagnostics.
 - **Dotted-Path Queries, `std.json` Bridge & Clean Block Serializer**:
   - Dotted-path helpers supporting quoted key segments and numeric sequence indices: `GetPath`, `HasPath`, `GetString` / `GetStringOr`, `GetInt` / `GetIntOr`, `GetFloat` / `GetFloatOr`, `GetBool` / `GetBoolOr`, `GetSeq`, `GetMap`, and structural `Equals`.
-  - Bidirectional JSON conversion: `ToJsonValue` / `FromJsonValue` (`std.json.JsonValue`) and RFC 8259 `ToJson` / `FromJson`.
+  - Bidirectional JSON conversion: `ToJsonValue` / `FromJsonValue` (`std.json.JsonValue` value-type AST, no boxed `^JsonValue`) and RFC 8259 `ToJson` / `FromJson`.
+  - `FromJson` delegates to strict `std.json.JsonValue.Parse` (UTF-8/BOM aware, duplicate-key and depth limited) and maps failures to structured `YamlError{ kind, message, line, offset }`; `ToJson` is deterministic via `StringifyWith(json.StringifyOptions{ sortKeys: true })`.
+  - `Parse` resolves plain scalars strictly without trimming embedded whitespace (quoted scalars preserve whitespace verbatim; explicit tags reject padded tokens).
   - Deterministic block YAML serializer (`Format` & `FormatAll`) with sorted mapping keys, compact sequence-of-maps, and round-trip scalar quoting.
 
 ## Installation
 
 ```toml
 [dependencies]
-"lin-community/yaml" = "0.1.0"
+"lin-community/yaml" = "0.1.1"
 ```
 
 ```bash

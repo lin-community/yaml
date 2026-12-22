@@ -1,5 +1,6 @@
 //! Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, serializer, and std.json bridge.
 
+import core.math
 import std.json
 import std.strings
 
@@ -12,6 +13,24 @@ pub enum Value {
 	Str(String)
 	Seq(List[Value])
 	Map(Map[String, Value])
+}
+
+/// Structured error returned by `FromJson` when `std.json` rejects malformed JSON input.
+pub struct YamlError {
+	pub kind: String
+	pub message: String
+	pub line: I64 = 1
+	pub offset: I64 = -1
+}
+
+def YamlError {
+	/// Formats this error as a human-readable diagnostic string.
+	pub fun ToString(self) -> String {
+		if self.line > 0 {
+			return "yaml: line " + self.line.ToString() + ": " + self.message
+		}
+		"yaml: " + self.message
+	}
 }
 
 const MAX_NESTING_DEPTH: I64 = 256
@@ -59,14 +78,17 @@ fun FormatLineErr(lineNum: I64, msg: String) -> String {
 	"yaml: line " + lineNum.ToString() + ": " + msg
 }
 
+@NoGC
 fun IsHorizWs(b: U8) -> Bool {
 	b == b' ' || b == b'\t'
 }
 
+@NoGC
 fun IsAsciiDigit(b: U8) -> Bool {
 	b >= b'0' && b <= b'9'
 }
 
+@NoGC
 fun HexVal(b: U8) -> I64 {
 	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
 	if b >= b'a' && b <= b'f' { return 10 + (b - b'a') as I64 }
@@ -74,32 +96,39 @@ fun HexVal(b: U8) -> I64 {
 	-1
 }
 
+@NoGC
 fun IsFlowIndicator(b: U8) -> Bool {
 	b == b',' || b == b'[' || b == b']' || b == b'{' || b == b'}'
 }
 
+@NoGC
 fun IsBlankOrEolAt(src: String, idx: I64) -> Bool {
 	if idx >= src.Len() { return true }
 	let b = src.ByteAt(idx)
 	b == b' ' || b == b'\t' || b == b'\n'
 }
 
+@NoGC
 fun IsDocStartAt(src: String, idx: I64) -> Bool {
 	idx + 3 <= src.Len() && src.Slice(idx, idx + 3) == "---" && IsBlankOrEolAt(src, idx + 3)
 }
 
+@NoGC
 fun IsDocEndAt(src: String, idx: I64) -> Bool {
 	idx + 3 <= src.Len() && src.Slice(idx, idx + 3) == "..." && IsBlankOrEolAt(src, idx + 3)
 }
 
+@NoGC
 fun IsDocMarkerAt(src: String, idx: I64) -> Bool {
 	IsDocStartAt(src, idx) || IsDocEndAt(src, idx)
 }
 
+@NoGC
 fun IsBlockPlainColonSep(src: String, nextIdx: I64) -> Bool {
 	IsBlankOrEolAt(src, nextIdx)
 }
 
+@NoGC
 fun IsFlowPlainColonSep(src: String, nextIdx: I64) -> Bool {
 	if IsBlankOrEolAt(src, nextIdx) { return true }
 	IsFlowIndicator(src.ByteAt(nextIdx))

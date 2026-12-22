@@ -394,8 +394,22 @@ def YamlParser {
 
 	fun ParseSingleQuoted(var self, minIndent: I64) -> String ! String {
 		let startLine = self.line
+		let n = self.src.Len()
+		var p = self.pos + 1
+		for p < n {
+			let b = self.src.ByteAt(p)
+			if b == b'\'' {
+				if p + 1 < n && self.src.ByteAt(p + 1) == b'\'' { break }
+				let contentStart = self.pos + 1
+				self.col += p + 1 - self.pos
+				self.pos = p + 1
+				return .Ok(self.src.Slice(contentStart, p))
+			}
+			if b == b'\n' { break }
+			p += 1
+		}
 		self.AdvanceByte() // '\''
-		let sb = StringBuilder.New()
+		let sb = StringBuilder.WithCapacity(32)
 		self.ParseSingleQuotedBody(startLine, minIndent, sb)
 	}
 
@@ -431,9 +445,22 @@ def YamlParser {
 
 	fun ParseDoubleQuoted(var self, minIndent: I64) -> String ! String {
 		let startLine = self.line
-		self.AdvanceByte() // '"'
-		let sb = StringBuilder.New()
 		let n = self.src.Len()
+		// Fast path: no escapes/newlines means the literal slice is already the decoded string.
+		var p = self.pos + 1
+		for p < n {
+			let fb = self.src.ByteAt(p)
+			if fb == b'"' {
+				let contentStart = self.pos + 1
+				self.col += p + 1 - self.pos
+				self.pos = p + 1
+				return .Ok(self.src.Slice(contentStart, p))
+			}
+			if fb == b'\\' || fb == b'\n' { break }
+			p += 1
+		}
+		self.AdvanceByte() // '"'
+		let sb = StringBuilder.WithCapacity(32)
 		var pendingStart: I64 = -1
 		var pendingEnd: I64 = -1
 		var segStart = self.pos
@@ -560,7 +587,7 @@ def YamlParser {
 				} else if esc == b'x' {
 					self.AdvanceByte()
 					let code = try self.ParseHexEscapeCode(2)
-					match Char.FromCode(code) {
+					match Char.FromCode(code as U32) {
 						.Some(ch) => sb.AppendChar(ch)
 						.None => return .Err(FormatLineErr(self.line, "invalid \\x escape code"))
 					}
@@ -575,7 +602,7 @@ def YamlParser {
 								return .Err(FormatLineErr(self.line, "invalid UTF-16 low surrogate in \\u escape"))
 							}
 							let combined = 0x10000 + (code - 0xD800 << 10) + (low - 0xDC00)
-							match Char.FromCode(combined) {
+							match Char.FromCode(combined as U32) {
 								.Some(ch) => sb.AppendChar(ch)
 								.None => return .Err(FormatLineErr(self.line, "invalid Unicode surrogate pair"))
 							}
@@ -583,7 +610,7 @@ def YamlParser {
 							return .Err(FormatLineErr(self.line, "unpaired UTF-16 high surrogate in \\u escape"))
 						}
 					} else {
-						match Char.FromCode(code) {
+						match Char.FromCode(code as U32) {
 							.Some(ch) => sb.AppendChar(ch)
 							.None => return .Err(FormatLineErr(self.line, "invalid Unicode scalar in \\u escape"))
 						}
@@ -591,7 +618,7 @@ def YamlParser {
 				} else if esc == b'U' {
 					self.AdvanceByte()
 					let code = try self.ParseHexEscapeCode(8)
-					match Char.FromCode(code) {
+					match Char.FromCode(code as U32) {
 						.Some(ch) => sb.AppendChar(ch)
 						.None => return .Err(FormatLineErr(self.line, "invalid Unicode scalar in \\U escape"))
 					}

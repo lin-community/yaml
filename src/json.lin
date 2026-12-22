@@ -1,108 +1,5 @@
 // --- `std.json` & RFC 8259 JSON Bridge ---
 
-fun FormatJsonFloat(f: F64) -> String {
-	if f != f { return "null" }
-	let posInf = 1.0 / 0.0
-	let negInf = -1.0 / 0.0
-	if f == posInf || f == negInf { return "null" }
-	let raw = f.ToString()
-	if raw == "inf" || raw == "+inf" || raw == "-inf" || raw == "nan" || raw == "+nan" || raw == "-nan" {
-		return "null"
-	}
-	if !raw.Contains(".") && !raw.Contains("e") && !raw.Contains("E") {
-		return raw + ".0"
-	}
-	raw
-}
-
-fun WriteEscapedJsonString(sb: StringBuilder, s: String) {
-	let hex = "0123456789ABCDEF"
-	sb.AppendByte(b'"')
-	let n = s.Len()
-	var segStart = 0
-	var i = 0
-	for i < n {
-		let b = s.ByteAt(i)
-		if b == b'"' || b == b'\\' || b < ESCAPE_CONTROL_LIMIT {
-			if i > segStart {
-				sb.Append(s.Slice(segStart, i))
-			}
-			if b == b'"' {
-				sb.Append("\\\"")
-			} else if b == b'\\' {
-				sb.Append("\\\\")
-			} else if b == 0x08 as U8 {
-				sb.Append("\\b")
-			} else if b == 0x0C as U8 {
-				sb.Append("\\f")
-			} else if b == b'\n' {
-				sb.Append("\\n")
-			} else if b == b'\r' {
-				sb.Append("\\r")
-			} else if b == b'\t' {
-				sb.Append("\\t")
-			} else {
-				let v = b as I64
-				sb.Append("\\u00")
-				sb.AppendByte(hex.ByteAt(v >> 4 & 15))
-				sb.AppendByte(hex.ByteAt(v & 15))
-			}
-			segStart = i + 1
-		}
-		i += 1
-	}
-	if n > segStart {
-		sb.Append(s.Slice(segStart, n))
-	}
-	sb.AppendByte(b'"')
-}
-
-fun EmitJsonValue(sb: StringBuilder, v: Value) {
-	match v {
-		.Null => sb.Append("null")
-		.Bool(b) => {
-			if b {
-				sb.Append("true")
-			} else {
-				sb.Append("false")
-			}
-		}
-		.Int(n) => sb.AppendI64(n)
-		.Float(f) => sb.Append(FormatJsonFloat(f))
-		.Str(s) => WriteEscapedJsonString(sb, s)
-		.Seq(items) => {
-			sb.AppendByte(b'[')
-			var i = 0
-			for i < items.Len() {
-				if i > 0 {
-					sb.AppendByte(b',')
-				}
-				EmitJsonValue(sb, items[i])
-				i += 1
-			}
-			sb.AppendByte(b']')
-		}
-		.Map(m) => {
-			sb.AppendByte(b'{')
-			let ks = SortedMapKeys(m)
-			var i = 0
-			for i < ks.Len() {
-				let k = ks[i]
-				if let .Some(cv) = m.Get(k) {
-					if i > 0 {
-						sb.AppendByte(b',')
-					}
-					WriteEscapedJsonString(sb, k)
-					sb.AppendByte(b':')
-					EmitJsonValue(sb, cv)
-				}
-				i += 1
-			}
-			sb.AppendByte(b'}')
-		}
-	}
-}
-
 /// Converts a YAML `Value` into a `std.json.JsonValue` AST node.
 /// (Finite `Value.Float` values map to `JsonValue.Float`; non-finite floats map to `JsonValue.Null`.)
 pub fun ToJsonValue(v: Value) -> json.JsonValue {
@@ -119,19 +16,16 @@ pub fun ToJsonValue(v: Value) -> json.JsonValue {
 		}
 		.Str(s) => json.JsonValue.Str(s)
 		.Seq(items) => {
-			let arr: List[^json.JsonValue] = List[^json.JsonValue].WithCapacity(items.Len())
+			let arr: List[json.JsonValue] = List[json.JsonValue].WithCapacity(items.Len())
 			for item in items {
-				arr.Push(box ToJsonValue(item))
+				arr.Push(ToJsonValue(item))
 			}
 			json.JsonValue.Arr(arr)
 		}
 		.Map(m) => {
-			let entries: List[json.JsonEntry] = List[json.JsonEntry].WithCapacity(m.Len())
-			let ks = SortedMapKeys(m)
-			for k in ks {
-				if let .Some(cv) = m.Get(k) {
-					entries.Push(json.JsonEntry{ key: k; val: box ToJsonValue(cv) })
-				}
+			var entries: Map[String, json.JsonValue] = Map[String, json.JsonValue].WithCapacity(m.Len())
+			for k, cv in m {
+				entries.Set(k, ToJsonValue(cv))
 			}
 			json.JsonValue.Obj(entries)
 		}
@@ -149,357 +43,65 @@ pub fun FromJsonValue(jv: json.JsonValue) -> Value {
 		.Arr(items) => {
 			let out: List[Value] = List[Value].WithCapacity(items.Len())
 			for item in items {
-				out.Push(FromJsonValue(*item))
+				out.Push(FromJsonValue(item))
 			}
 			.Seq(out)
 		}
 		.Obj(entries) => {
-			var out: Map[String, Value] = [:]
-			for e in entries {
-				out.Set(e.key, FromJsonValue(*e.val))
+			var out: Map[String, Value] = Map[String, Value].WithCapacity(entries.Len())
+			for k, val in entries {
+				out.Set(k, FromJsonValue(val))
 			}
 			.Map(out)
 		}
 	}
 }
 
-/// Serializes a YAML `Value` into a compact RFC 8259 JSON string (preserving numeric `Float` literals and deterministic sorted object keys).
+/// Serializes a YAML `Value` into a compact RFC 8259 JSON string (deterministic sorted object keys via `std.json.StringifyOptions{ sortKeys: true }`).
 pub fun ToJson(v: Value) -> String {
-	let sb = StringBuilder.New()
-	EmitJsonValue(sb, v)
-	sb.Build()
+	ToJsonValue(v).StringifyWith(json.StringifyOptions{ sortKeys: true })
 }
 
-struct StrictJsonParser {
-	src: String
-	pos: I64
-	line: I64
-}
-
-def StrictJsonParser {
-	fun SkipWs(var self) {
-		for self.pos < self.src.Len() {
-			let b = self.src.ByteAt(self.pos)
-			if b == b' ' || b == b'\t' || b == b'\r' {
-				self.pos += 1
-			} else if b == b'\n' {
-				self.pos += 1
-				self.line += 1
-			} else {
-				break
-			}
+fun JsonLineForOffset(src: String, offset: I64) -> I64 {
+	let limit = if offset < 0 || offset > src.Len() { src.Len() } else { offset }
+	var line: I64 = 1
+	var i = 0
+	for i < limit {
+		if src.ByteAt(i) == b'\n' {
+			line += 1
 		}
+		i += 1
 	}
-
-	fun ParseHex4(var self) -> I64 ! String {
-		if self.pos + 4 > self.src.Len() {
-			return .Err(FormatLineErr(self.line, "incomplete \\uXXXX escape in JSON string"))
-		}
-		var code: I64 = 0
-		var i = 0
-		for i < 4 {
-			let hv = HexVal(self.src.ByteAt(self.pos + i))
-			if hv < 0 {
-				return .Err(FormatLineErr(self.line, "invalid hex digit in JSON \\uXXXX escape"))
-			}
-			code = code << 4 | hv
-			i += 1
-		}
-		self.pos += 4
-		.Ok(code)
-	}
-
-	fun ParseString(var self) -> String ! String {
-		let startLine = self.line
-		let n = self.src.Len()
-		if self.pos >= n || self.src.ByteAt(self.pos) != b'"' {
-			return .Err(FormatLineErr(self.line, "expected '\"' to start JSON string"))
-		}
-		self.pos += 1
-		let contentStart = self.pos
-
-		// Fast path: plain strings without escapes are returned as a zero-copy slice.
-		for self.pos < n {
-			let b = self.src.ByteAt(self.pos)
-			if b == b'"' {
-				let endPos = self.pos
-				self.pos += 1
-				return .Ok(self.src.Slice(contentStart, endPos))
-			}
-			if b < ESCAPE_CONTROL_LIMIT {
-				return .Err(FormatLineErr(self.line, "unescaped control character in JSON string"))
-			}
-			if b == b'\\' { break }
-			self.pos += 1
-		}
-		if self.pos >= n {
-			return .Err(FormatLineErr(startLine, "unterminated JSON string"))
-		}
-
-		// Escape present: materialize the decoded string in a builder.
-		self.pos = contentStart
-		let sb = StringBuilder.New()
-		var segStart = contentStart
-		for self.pos < n {
-			let b = self.src.ByteAt(self.pos)
-			if b == b'"' {
-				let endPos = self.pos
-				self.pos += 1
-				if endPos > segStart {
-					sb.Append(self.src.Slice(segStart, endPos))
-				}
-				return .Ok(sb.Build())
-			}
-			if b < ESCAPE_CONTROL_LIMIT {
-				return .Err(FormatLineErr(self.line, "unescaped control character in JSON string"))
-			}
-			if b == b'\\' {
-				if self.pos > segStart {
-					sb.Append(self.src.Slice(segStart, self.pos))
-				}
-				self.pos += 1
-				if self.pos >= n {
-					return .Err(FormatLineErr(startLine, "unterminated escape in JSON string"))
-				}
-				let esc = self.src.ByteAt(self.pos)
-				self.pos += 1
-				if esc == b'"' {
-					sb.AppendByte(b'"')
-				} else if esc == b'\\' {
-					sb.AppendByte(b'\\')
-				} else if esc == b'/' {
-					sb.AppendByte(b'/')
-				} else if esc == b'b' {
-					sb.AppendByte(0x08 as U8)
-				} else if esc == b'f' {
-					sb.AppendByte(0x0C as U8)
-				} else if esc == b'n' {
-					sb.AppendByte(b'\n')
-				} else if esc == b'r' {
-					sb.AppendByte(b'\r')
-				} else if esc == b't' {
-					sb.AppendByte(b'\t')
-				} else if esc == b'u' {
-					let code = try self.ParseHex4()
-					if code >= 0xD800 && code <= 0xDBFF {
-						if self.pos + 2 <= n && self.src.ByteAt(self.pos) == b'\\' && self.src.ByteAt(self.pos + 1) == b'u' {
-							self.pos += 2
-							let low = try self.ParseHex4()
-							if low < 0xDC00 || low > 0xDFFF {
-								return .Err(FormatLineErr(self.line, "invalid UTF-16 low surrogate in JSON string"))
-							}
-							let combined = 0x10000 + (code - 0xD800 << 10) + (low - 0xDC00)
-							match Char.FromCode(combined) {
-								.Some(ch) => sb.AppendChar(ch)
-								.None => return .Err(FormatLineErr(self.line, "invalid Unicode code point in JSON string"))
-							}
-						} else {
-							return .Err(FormatLineErr(self.line, "unpaired UTF-16 high surrogate in JSON string"))
-						}
-					} else {
-						match Char.FromCode(code) {
-							.Some(ch) => sb.AppendChar(ch)
-							.None => return .Err(FormatLineErr(self.line, "invalid Unicode code point in JSON string"))
-						}
-					}
-				} else {
-					return .Err(FormatLineErr(self.line, "invalid escape sequence in JSON string"))
-				}
-				segStart = self.pos
-				continue
-			}
-			self.pos += 1
-		}
-		.Err(FormatLineErr(startLine, "unterminated JSON string"))
-	}
-
-	fun ParseNumber(var self) -> Value ! String {
-		let numLine = self.line
-		let start = self.pos
-		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'-' {
-			self.pos += 1
-		}
-		if self.pos >= self.src.Len() || !IsAsciiDigit(self.src.ByteAt(self.pos)) {
-			return .Err(FormatLineErr(numLine, "invalid JSON number"))
-		}
-		if self.src.ByteAt(self.pos) == b'0' {
-			self.pos += 1
-			if self.pos < self.src.Len() && IsAsciiDigit(self.src.ByteAt(self.pos)) {
-				return .Err(FormatLineErr(numLine, "leading zeros are not allowed in JSON numbers"))
-			}
-		} else {
-			for self.pos < self.src.Len() && IsAsciiDigit(self.src.ByteAt(self.pos)) {
-				self.pos += 1
-			}
-		}
-		var isFloat = false
-		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'.' {
-			isFloat = true
-			self.pos += 1
-			let fracStart = self.pos
-			for self.pos < self.src.Len() && IsAsciiDigit(self.src.ByteAt(self.pos)) {
-				self.pos += 1
-			}
-			if self.pos == fracStart {
-				return .Err(FormatLineErr(numLine, "expected digit after '.' in JSON number"))
-			}
-		}
-		if self.pos < self.src.Len() && (self.src.ByteAt(self.pos) == b'e' || self.src.ByteAt(self.pos) == b'E') {
-			isFloat = true
-			self.pos += 1
-			if self.pos < self.src.Len() && (self.src.ByteAt(self.pos) == b'+' || self.src.ByteAt(self.pos) == b'-') {
-				self.pos += 1
-			}
-			let expStart = self.pos
-			for self.pos < self.src.Len() && IsAsciiDigit(self.src.ByteAt(self.pos)) {
-				self.pos += 1
-			}
-			if self.pos == expStart {
-				return .Err(FormatLineErr(numLine, "expected exponent digits in JSON number"))
-			}
-		}
-		let tok = self.src.Slice(start, self.pos)
-		if !isFloat {
-			if let .Some(iv) = TryParseYamlDecInt(tok) {
-				return .Ok(.Int(iv))
-			}
-		}
-		match TryParseYamlFloat(if isFloat { tok } else { tok + ".0" }) {
-			.Some(fv) => .Ok(.Float(fv))
-			.None => .Err(FormatLineErr(numLine, "invalid JSON number '" + tok + "'"))
-		}
-	}
-
-	fun ParseArray(var self, depth: I64) -> Value ! String {
-		if depth > MAX_NESTING_DEPTH {
-			return .Err(FormatLineErr(self.line, "maximum JSON nesting depth exceeded"))
-		}
-		let openLine = self.line
-		self.pos += 1 // '['
-		let items: List[Value] = []
-		self.SkipWs()
-		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b']' {
-			self.pos += 1
-			return .Ok(.Seq(items))
-		}
-		for self.pos < self.src.Len() {
-			let elem = try self.ParseValue(depth + 1)
-			items.Push(elem)
-			self.SkipWs()
-			if self.pos >= self.src.Len() { break }
-			let b = self.src.ByteAt(self.pos)
-			if b == b',' {
-				self.pos += 1
-				self.SkipWs()
-				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b']' {
-					return .Err(FormatLineErr(self.line, "trailing comma is not allowed in JSON array"))
-				}
-				continue
-			}
-			if b == b']' {
-				self.pos += 1
-				return .Ok(.Seq(items))
-			}
-			return .Err(FormatLineErr(self.line, "expected ',' or ']' in JSON array"))
-		}
-		.Err(FormatLineErr(openLine, "unterminated JSON array"))
-	}
-
-	fun ParseObject(var self, depth: I64) -> Value ! String {
-		if depth > MAX_NESTING_DEPTH {
-			return .Err(FormatLineErr(self.line, "maximum JSON nesting depth exceeded"))
-		}
-		let openLine = self.line
-		self.pos += 1 // '{'
-		var out: Map[String, Value] = [:]
-		self.SkipWs()
-		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'}' {
-			self.pos += 1
-			return .Ok(.Map(out))
-		}
-		for self.pos < self.src.Len() {
-			self.SkipWs()
-			let k = try self.ParseString()
-			self.SkipWs()
-			if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b':' {
-				return .Err(FormatLineErr(self.line, "expected ':' after JSON object key"))
-			}
-			self.pos += 1
-			let v = try self.ParseValue(depth + 1)
-			out.Set(k, v)
-			self.SkipWs()
-			if self.pos >= self.src.Len() { break }
-			let b = self.src.ByteAt(self.pos)
-			if b == b',' {
-				self.pos += 1
-				self.SkipWs()
-				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'}' {
-					return .Err(FormatLineErr(self.line, "trailing comma is not allowed in JSON object"))
-				}
-				continue
-			}
-			if b == b'}' {
-				self.pos += 1
-				return .Ok(.Map(out))
-			}
-			return .Err(FormatLineErr(self.line, "expected ',' or '}' in JSON object"))
-		}
-		.Err(FormatLineErr(openLine, "unterminated JSON object"))
-	}
-
-	fun ParseValue(var self, depth: I64) -> Value ! String {
-		if depth > MAX_NESTING_DEPTH {
-			return .Err(FormatLineErr(self.line, "maximum JSON nesting depth exceeded"))
-		}
-		self.SkipWs()
-		if self.pos >= self.src.Len() {
-			return .Err(FormatLineErr(self.line, "unexpected end of JSON input"))
-		}
-		let b = self.src.ByteAt(self.pos)
-		if b == b'n' {
-			if self.pos + 4 <= self.src.Len() && self.src.Slice(self.pos, self.pos + 4) == "null" {
-				self.pos += 4
-				return .Ok(.Null)
-			}
-			return .Err(FormatLineErr(self.line, "invalid JSON literal"))
-		}
-		if b == b't' {
-			if self.pos + 4 <= self.src.Len() && self.src.Slice(self.pos, self.pos + 4) == "true" {
-				self.pos += 4
-				return .Ok(.Bool(true))
-			}
-			return .Err(FormatLineErr(self.line, "invalid JSON literal"))
-		}
-		if b == b'f' {
-			if self.pos + 5 <= self.src.Len() && self.src.Slice(self.pos, self.pos + 5) == "false" {
-				self.pos += 5
-				return .Ok(.Bool(false))
-			}
-			return .Err(FormatLineErr(self.line, "invalid JSON literal"))
-		}
-		if b == b'"' {
-			let s = try self.ParseString()
-			return .Ok(.Str(s))
-		}
-		if b == b'[' { return self.ParseArray(depth + 1) }
-		if b == b'{' { return self.ParseObject(depth + 1) }
-		if b == b'-' || IsAsciiDigit(b) { return self.ParseNumber() }
-		.Err(FormatLineErr(self.line, "unexpected character in JSON value"))
-	}
+	line
 }
 
 /// Parses a strict RFC 8259 JSON string into a YAML `Value` AST.
-pub fun FromJson(raw: String) -> Value ! String {
-	if !raw.IsValidUtf8() { return .Err("yaml: line 1: input is not valid UTF-8") }
+/// Duplicate object keys, trailing commas, unquoted keys, raw control characters, and trailing
+/// garbage are rejected via `std.json.JsonValue.Parse`, mapped to a structured `YamlError`.
+pub fun FromJson(raw: String) -> Value ! YamlError {
+	if !raw.IsValidUtf8() {
+		return .Err(YamlError{
+			kind: "InvalidUtf8"
+			message: "input is not valid UTF-8"
+			line: 1
+			offset: 0
+		})
+	}
 	var start = 0
 	if raw.Len() >= UTF8_BOM_LEN && raw.ByteAt(0) == UTF8_BOM_0 && raw.ByteAt(1) == UTF8_BOM_1 && raw.ByteAt(2) == UTF8_BOM_2 {
 		start = UTF8_BOM_LEN
 	}
-	var p = StrictJsonParser{ src: raw; pos: start; line: 1 }
-	let val = try p.ParseValue(0)
-	p.SkipWs()
-	if p.pos != raw.Len() {
-		return .Err(FormatLineErr(p.line, "unexpected trailing content after JSON value"))
+	let src = if start == 0 { raw } else { raw.Slice(start, raw.Len()) }
+	match json.JsonValue.Parse(src) {
+		.Ok(jv) => .Ok(FromJsonValue(jv))
+		.Err(je) => {
+			let line = JsonLineForOffset(src, je.offset)
+			.Err(YamlError{
+				kind: je.kind.ToString()
+				message: je.message
+				line: line
+				offset: je.offset
+			})
+		}
 	}
-	.Ok(val)
 }

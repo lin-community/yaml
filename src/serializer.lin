@@ -283,7 +283,7 @@ fun EmitDocument(sb: StringBuilder, v: Value) {
 
 /// Serializes a `Value` into clean, deterministic block YAML 1.2 text.
 pub fun Format(v: Value) -> String {
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(256)
 	EmitDocument(sb, v)
 	sb.Build()
 }
@@ -291,7 +291,7 @@ pub fun Format(v: Value) -> String {
 /// Serializes a list of YAML `Value` documents into a multi-document stream separated by `---`.
 pub fun FormatAll(docs: List[Value]) -> String {
 	if docs.Len() == 0 { return "" }
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(256)
 	var i = 0
 	for i < docs.Len() {
 		sb.Append("---\n")
