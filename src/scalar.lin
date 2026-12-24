@@ -123,7 +123,7 @@ pub fun ResolvePlainScalar(tok: String) -> Value {
 	.Str(tok)
 }
 
-fun ApplyScalarTag(raw: String, isPlain: Bool, tag: String, lineNum: I64) -> Value ! String {
+fun ApplyScalarTag(raw: String, isPlain: Bool, tag: String, lineNum: I64) -> Value ! YamlError {
 	if tag == "" {
 		if isPlain { return .Ok(ResolvePlainScalar(raw)) }
 		return .Ok(.Str(raw))
@@ -177,7 +177,7 @@ fun ApplyScalarTag(raw: String, isPlain: Bool, tag: String, lineNum: I64) -> Val
 	.Ok(.Str(raw))
 }
 
-fun ScalarValueToKeyString(v: Value, lineNum: I64) -> String ! String {
+fun ScalarValueToKeyString(v: Value, lineNum: I64) -> String ! YamlError {
 	match v {
 		.Str(s) => .Ok(s)
 		.Int(n) => .Ok(n.ToString())
@@ -190,8 +190,15 @@ fun ScalarValueToKeyString(v: Value, lineNum: I64) -> String ! String {
 
 // --- Input Preprocessing ---
 
-fun PreprocessYamlInput(raw: String) -> String ! String {
-	if !raw.IsValidUtf8() { return .Err("yaml: line 1: input is not valid UTF-8") }
+fun PreprocessYamlInput(raw: String) -> String ! YamlError {
+	if !raw.IsValidUtf8() {
+		return .Err(YamlError{
+			kind: "InvalidUtf8"
+			message: "input is not valid UTF-8"
+			line: 1
+			offset: 0
+		})
+	}
 	var start = 0
 	if raw.Len() >= UTF8_BOM_LEN && raw.ByteAt(0) == UTF8_BOM_0 && raw.ByteAt(1) == UTF8_BOM_1 && raw.ByteAt(2) == UTF8_BOM_2 {
 		start = UTF8_BOM_LEN

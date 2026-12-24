@@ -4,7 +4,7 @@ pub fun Main() -> I64 {
 	let src = "service: api\nport: 8080\ntags:\n  - core\n  - fast\n"
 	match yaml.Parse(src) {
 		.Ok(v) => Println(yaml.ToJson(v))
-		.Err(e) => Println("error: " + e)
+		.Err(e) => Println("error: " + e.ToString())
 	}
 	0
 }

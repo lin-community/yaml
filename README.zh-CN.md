@@ -5,6 +5,7 @@
 ## 特性
 
 - **零外部依赖、零 `unsafe`、零 FFI**（按语义拆分为 `parser` / `scanner` / `flow_parser` / `scalars` / `block_parser` 等）。
+- **结构化错误 `YamlError`**：`Parse`、`ParseAll` 与 `FromJson` 统一返回 `! YamlError`（实现 `Eq` 与 `ToString`，含 `kind` / `message` / `line` / `offset`）。
 
 ## 安装与验证
 

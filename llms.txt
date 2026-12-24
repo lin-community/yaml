@@ -15,8 +15,8 @@
 
 ## Module `src`
 Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, serializer, and std.json bridge.
-- `pub fun Parse(src: String) -> Result[Value,String]` — Parses a single YAML 1.2 document into a `Value` AST (returns `Value.Null` for an empty document).
-- `pub fun ParseAll(src: String) -> Result[List[Value],String]` — Parses a multi-document YAML 1.2 stream (`---` / `...`) into a `List[Value]`.
+- `pub fun Parse(src: String) -> Result[Value,YamlError]` — Parses a single YAML 1.2 document into a `Value` AST (returns `Value.Null` for an empty document).
+- `pub fun ParseAll(src: String) -> Result[List[Value],YamlError]` — Parses a multi-document YAML 1.2 stream (`---` / `...`) into a `List[Value]`.
 - `pub fun ToJsonValue(v: Value) -> json.JsonValue` — Converts a YAML `Value` into a `std.json.JsonValue` AST node.
 - `pub fun FromJsonValue(jv: json.JsonValue) -> Value` — Converts a `std.json.JsonValue` AST node into a YAML `Value`.
 - `pub fun ToJson(v: Value) -> String` — Serializes a YAML `Value` into a compact RFC 8259 JSON string (deterministic sorted object keys via `std.json.StringifyOptions{ sortKeys: true }`).
@@ -67,6 +67,8 @@ Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, serializer, and std
 - `pub fun GetSeq(v: Value, dottedPath: String) -> Option[List[Value]]` — Top-level helper: resolves `dottedPath` inside `v` as `List[Value]`.
 - `pub fun GetMap(v: Value, dottedPath: String) -> Option[Map[String,Value]]` — Top-level helper: resolves `dottedPath` inside `v` as `Map[String, Value]`.
 - `pub enum Value { Null Bool(Bool) Int(I64) Float(F64) Str(String) Seq(List[Value]) Map(Map[String,Value]) }` — A dynamically typed YAML 1.2 Core Schema value.
-- `pub struct YamlError { pub kind: String pub message: String pub line: I64 pub offset: I64 }` — Structured error returned by `FromJson` when `std.json` rejects malformed JSON input.
+- `pub struct YamlError { pub kind: String pub message: String pub line: I64 pub offset: I64 }` — Structured error returned by `Parse`, `ParseAll`, and `FromJson`.
+- `pub fun YamlError.New(kind: String, message: String) -> YamlError` — Creates a new `YamlError` with the given `kind` and `message`.
+- `pub fun YamlError.Eq(self, other: YamlError) -> Bool` — Returns `true` when all fields of both errors match.
 - `pub fun YamlError.ToString(self) -> String` — Formats this error as a human-readable diagnostic string.
 

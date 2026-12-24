@@ -15,7 +15,7 @@ pub enum Value {
 	Map(Map[String, Value])
 }
 
-/// Structured error returned by `FromJson` when `std.json` rejects malformed JSON input.
+/// Structured error returned by `Parse`, `ParseAll`, and `FromJson`.
 pub struct YamlError {
 	pub kind: String
 	pub message: String
@@ -24,6 +24,20 @@ pub struct YamlError {
 }
 
 def YamlError {
+	/// Creates a new `YamlError` with the given `kind` and `message`.
+	pub fun New(kind: String, message: String) -> YamlError {
+		YamlError{ kind: kind; message: message }
+	}
+}
+
+def YamlError: Eq {
+	/// Returns `true` when all fields of both errors match.
+	pub fun Eq(self, other: YamlError) -> Bool {
+		self.kind == other.kind && self.message == other.message && self.line == other.line && self.offset == other.offset
+	}
+}
+
+def YamlError: ToString {
 	/// Formats this error as a human-readable diagnostic string.
 	pub fun ToString(self) -> String {
 		if self.line > 0 {
@@ -74,8 +88,22 @@ fun AppendNewlines(sb: StringBuilder, count: I64) {
 	}
 }
 
-fun FormatLineErr(lineNum: I64, msg: String) -> String {
-	"yaml: line " + lineNum.ToString() + ": " + msg
+fun FormatLineErr(lineNum: I64, msg: String) -> YamlError {
+	YamlError{
+		kind: "ParseError"
+		message: msg
+		line: lineNum
+		offset: -1
+	}
+}
+
+fun FormatLimitErr(lineNum: I64, msg: String) -> YamlError {
+	YamlError{
+		kind: "LimitExceeded"
+		message: msg
+		line: lineNum
+		offset: -1
+	}
 }
 
 @NoGC
@@ -134,10 +162,10 @@ fun IsFlowPlainColonSep(src: String, nextIdx: I64) -> Bool {
 	IsFlowIndicator(src.ByteAt(nextIdx))
 }
 
-fun CloneValueCounted(v: Value, countBox: List[I64], lineNum: I64) -> Value ! String {
+fun CloneValueCounted(v: Value, countBox: List[I64], lineNum: I64) -> Value ! YamlError {
 	let nextCount = countBox[0] + 1
 	if nextCount > MAX_ALIAS_EXPANSION_NODES {
-		return .Err(FormatLineErr(lineNum, "alias expansion limit exceeded (potential YAML bomb)"))
+		return .Err(FormatLimitErr(lineNum, "alias expansion limit exceeded (potential YAML bomb)"))
 	}
 	var cb = countBox
 	cb.Set(0, nextCount)

@@ -1,6 +1,6 @@
 [package]
 name = "yaml"
-version = "0.1.5"
+version = "0.2.0"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, serializer, and std.json bridge."

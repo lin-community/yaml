@@ -105,7 +105,7 @@ def YamlParser {
 		false
 	}
 
-	fun ParseBlockMappingKey(var self) -> ParsedKey ! String {
+	fun ParseBlockMappingKey(var self) -> ParsedKey ! YamlError {
 		let keyLine = self.line
 		let props = try self.ParseNodeProps(false)
 		_ = try self.StartAnchor(props.anchor, keyLine)
@@ -153,7 +153,7 @@ def YamlParser {
 		.Ok(ParsedKey{ key: keyStr; isQuoted: isQuoted })
 	}
 
-	fun ScanBlockPlainSegmentOnLine(var self) -> ScannedPlainSeg ! String {
+	fun ScanBlockPlainSegmentOnLine(var self) -> ScannedPlainSeg ! YamlError {
 		let segLine = self.line
 		let start = self.pos
 		var prevWs = false
@@ -172,7 +172,7 @@ def YamlParser {
 		.Ok(ScannedPlainSeg{ seg: seg; hadComment: hadComment })
 	}
 
-	fun ParseBlockPlainScalar(var self, minIndent: I64) -> String ! String {
+	fun ParseBlockPlainScalar(var self, minIndent: I64) -> String ! YamlError {
 		let firstScan = try self.ScanBlockPlainSegmentOnLine()
 		if firstScan.hadComment { return .Ok(firstScan.seg) }
 		let n = self.src.Len()
@@ -272,7 +272,7 @@ def YamlParser {
 
 	// --- Block Collections & Nodes ---
 
-	fun ApplyMergeValue(self, mergeVal: Value, mergeMaps: List[Map[String, Value]], lineNum: I64) -> Bool ! String {
+	fun ApplyMergeValue(self, mergeVal: Value, mergeMaps: List[Map[String, Value]], lineNum: I64) -> Bool ! YamlError {
 		var out = mergeMaps
 		match mergeVal {
 			.Map(m) => {
@@ -315,9 +315,9 @@ def YamlParser {
 		.Map(combined)
 	}
 
-	fun ParseBlockMapping(var self, mapIndent: I64, depth: I64) -> Value ! String {
+	fun ParseBlockMapping(var self, mapIndent: I64, depth: I64) -> Value ! YamlError {
 		if depth > MAX_NESTING_DEPTH {
-			return .Err(FormatLineErr(self.line, "maximum YAML nesting depth exceeded"))
+			return .Err(FormatLimitErr(self.line, "maximum YAML nesting depth exceeded"))
 		}
 		var explicit: Map[String, Value] = [:]
 		let mergeMaps: List[Map[String, Value]] = []
@@ -385,7 +385,7 @@ def YamlParser {
 		.Ok(self.FinalizeMergedMap(explicit, mergeMaps))
 	}
 
-	fun ParseBlockMappingValue(var self, mapIndent: I64, depth: I64) -> Value ! String {
+	fun ParseBlockMappingValue(var self, mapIndent: I64, depth: I64) -> Value ! YamlError {
 		self.SkipHorizWs()
 		if self.AtLineEndOrComment() {
 			_ = try self.ConsumeRestOfLine()
@@ -407,9 +407,9 @@ def YamlParser {
 		self.ParseInlineOrAnnotatedBlockNode(mapIndent, true, depth)
 	}
 
-	fun ParseBlockSequence(var self, seqIndent: I64, depth: I64) -> Value ! String {
+	fun ParseBlockSequence(var self, seqIndent: I64, depth: I64) -> Value ! YamlError {
 		if depth > MAX_NESTING_DEPTH {
-			return .Err(FormatLineErr(self.line, "maximum YAML nesting depth exceeded"))
+			return .Err(FormatLimitErr(self.line, "maximum YAML nesting depth exceeded"))
 		}
 		let items: List[Value] = []
 		var firstInline = self.col == seqIndent && self.IsBlockSeqIndicatorAt(self.pos)
@@ -477,7 +477,7 @@ def YamlParser {
 		.Ok(.Seq(items))
 	}
 
-	fun ParseBlockStartAtCurrentPos(var self, minIndent: I64, depth: I64) -> Value ! String {
+	fun ParseBlockStartAtCurrentPos(var self, minIndent: I64, depth: I64) -> Value ! YamlError {
 		let curIndent = self.col
 		if self.IsBlockSeqIndicatorAt(self.pos) {
 			return self.ParseBlockSequence(curIndent, depth)
@@ -488,9 +488,9 @@ def YamlParser {
 		self.ParseInlineOrAnnotatedBlockNode(minIndent, false, depth)
 	}
 
-	fun ParseInlineOrAnnotatedBlockNode(var self, minIndent: I64, allowIndentlessSeq: Bool, depth: I64) -> Value ! String {
+	fun ParseInlineOrAnnotatedBlockNode(var self, minIndent: I64, allowIndentlessSeq: Bool, depth: I64) -> Value ! YamlError {
 		if depth > MAX_NESTING_DEPTH {
-			return .Err(FormatLineErr(self.line, "maximum YAML nesting depth exceeded"))
+			return .Err(FormatLimitErr(self.line, "maximum YAML nesting depth exceeded"))
 		}
 		let nodeLine = self.line
 		let props = try self.ParseNodeProps(false)
@@ -554,7 +554,7 @@ def YamlParser {
 
 	// --- Flow Collections (`[...]` and `{...}`) ---
 
-	fun SkipFlowWsAndComments(var self, minIndent: I64) -> Bool ! String {
+	fun SkipFlowWsAndComments(var self, minIndent: I64) -> Bool ! YamlError {
 		for self.pos < self.src.Len() {
 			let b = self.src.ByteAt(self.pos)
 			if IsHorizWs(b) {

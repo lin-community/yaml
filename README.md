@@ -20,6 +20,7 @@ Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, deterministic block
 - **Dotted-Path Queries, `std.json` Bridge & Clean Block Serializer**:
   - Dotted-path helpers supporting quoted key segments and numeric sequence indices: `GetPath`, `HasPath`, `GetString` / `GetStringOr`, `GetInt` / `GetIntOr`, `GetFloat` / `GetFloatOr`, `GetBool` / `GetBoolOr`, `GetSeq`, `GetMap`, and structural `Equals`.
   - Bidirectional JSON conversion: `ToJsonValue` / `FromJsonValue` (`std.json.JsonValue` value-type AST, no boxed `^JsonValue`) and RFC 8259 `ToJson` / `FromJson`.
+  - `Parse` and `ParseAll` return structured `YamlError{ kind, message, line, offset }` (`"ParseError"`, `"LimitExceeded"`, `"InvalidUtf8"`), implementing `Eq` and `ToString`.
   - `FromJson` delegates to strict `std.json.JsonValue.Parse` (UTF-8/BOM aware, duplicate-key and depth limited) and maps failures to structured `YamlError{ kind, message, line, offset }`; `ToJson` is deterministic via `StringifyWith(json.StringifyOptions{ sortKeys: true })`.
   - `Parse` resolves plain scalars strictly without trimming embedded whitespace (quoted scalars preserve whitespace verbatim; explicit tags reject padded tokens).
   - Deterministic block YAML serializer (`Format` & `FormatAll`) with sorted mapping keys, compact sequence-of-maps, and round-trip scalar quoting.
@@ -28,7 +29,7 @@ Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, deterministic block
 
 ```toml
 [dependencies]
-"lin-community/yaml" = "0.1.3"
+"lin-community/yaml" = "0.2.0"
 ```
 
 ```bash
@@ -58,7 +59,7 @@ services:
 	let doc = match yaml.Parse(src) {
 		.Ok(v) => v
 		.Err(err) => {
-			Println(err)
+			Println(err.ToString())
 			return 1
 		}
 	}

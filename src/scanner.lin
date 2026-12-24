@@ -1,5 +1,5 @@
 def YamlParser {
-	fun ParseDoubleQuoted(var self, minIndent: I64) -> String ! String {
+	fun ParseDoubleQuoted(var self, minIndent: I64) -> String ! YamlError {
 		let startLine = self.line
 		let n = self.src.Len()
 		// Fast path: no escapes/newlines means the literal slice is already the decoded string.
@@ -192,7 +192,7 @@ def YamlParser {
 
 	// --- Block Scalars (`|` and `>`) ---
 
-	fun ParseBlockScalar(var self, baseIndent: I64) -> String ! String {
+	fun ParseBlockScalar(var self, baseIndent: I64) -> String ! YamlError {
 		let headerLine = self.line
 		let isFolded = self.src.ByteAt(self.pos) == b'>'
 		self.AdvanceByte() // '|' or '>'

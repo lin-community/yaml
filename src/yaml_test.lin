@@ -8,7 +8,7 @@ fun MustParse(t: ^testing.Test, src: String) -> Value {
 	match Parse(src) {
 		.Ok(v) => v
 		.Err(e) => {
-			t.Fail("unexpected Parse error: " + e)
+			t.Fail("unexpected Parse error: " + e.ToString())
 			.Null
 		}
 	}
@@ -18,7 +18,7 @@ fun MustParseAll(t: ^testing.Test, src: String) -> List[Value] {
 	match ParseAll(src) {
 		.Ok(docs) => docs
 		.Err(e) => {
-			t.Fail("unexpected ParseAll error: " + e)
+			t.Fail("unexpected ParseAll error: " + e.ToString())
 			[]
 		}
 	}
@@ -28,8 +28,10 @@ fun ExpectParseErrLine(t: ^testing.Test, src: String, expectedLine: I64, label: 
 	match Parse(src) {
 		.Ok(_) => t.Fail("expected Parse error for " + label)
 		.Err(e) => {
+			let msg = e.ToString()
 			let needle = "line " + expectedLine.ToString() + ":"
-			t.Assert(e.Contains(needle), label + ": expected '" + needle + "' in error '" + e + "'")
+			t.Equal(e.line, expectedLine)
+			t.Assert(msg.Contains(needle), label + ": expected '" + needle + "' in error '" + msg + "'")
 		}
 	}
 }
@@ -687,14 +689,17 @@ fun TestSecurityCyclicAliasBillionLaughsAndDepth(t: ^testing.Test) {
 		"""
 	match Parse(bomb) {
 		.Ok(_) => t.Fail("expected Billion-Laughs alias bomb to be rejected")
-		.Err(e) => t.Assert(e.Contains("alias expansion limit"), "expected alias limit error, got: " + e)
+		.Err(e) => {
+			t.Equal(e.kind, "LimitExceeded")
+			t.Assert(e.ToString().Contains("alias expansion limit"), "expected alias limit error, got: " + e.ToString())
+		}
 	}
 
 	// 3. Deep nesting limit (> 256) in both YAML and FromJson
 	let deep = "[".Repeat(300) + "]".Repeat(300)
 	t.Assert(match Parse(deep) {
 		.Ok(_) => false
-		.Err(_) => true
+		.Err(e) => e.kind == "LimitExceeded"
 	})
 	t.Assert(match FromJson(deep) {
 		.Ok(_) => false
