@@ -1,0 +1,221 @@
+def YamlParser {
+	// --- Document & Stream Parsing ---
+
+	fun EnsureEndOfDocumentBody(var self) -> Bool ! String {
+		if self.col > 0 && self.pos < self.src.Len() {
+			_ = try self.ConsumeRestOfLine()
+		}
+		let after = try self.PeekNextBlockLine()
+		if !after.isEof && !after.isDocMarker {
+			return .Err(FormatLineErr(after.line, "unexpected content or bad indentation after YAML document value"))
+		}
+		.Ok(true)
+	}
+
+	fun ParseDocAfterStartMarker(var self) -> Value ! String {
+		self.SkipHorizWs()
+		if self.AtLineEndOrComment() {
+			_ = try self.ConsumeRestOfLine()
+			let nextLine = try self.PeekNextBlockLine()
+			if nextLine.isEof || nextLine.isDocMarker { return .Ok(.Null) }
+			self.AdvanceToLine(nextLine)
+			let val = try self.ParseBlockStartAtCurrentPos(nextLine.indent - 1, 0)
+			_ = try self.EnsureEndOfDocumentBody()
+			return .Ok(val)
+		}
+		let val = try self.ParseInlineOrAnnotatedBlockNode(-1, false, 0)
+		_ = try self.EnsureEndOfDocumentBody()
+		.Ok(val)
+	}
+
+	fun ParseBareDocument(var self, startIndent: I64) -> Value ! String {
+		let val = try self.ParseBlockStartAtCurrentPos(startIndent - 1, 0)
+		_ = try self.EnsureEndOfDocumentBody()
+		.Ok(val)
+	}
+
+	fun ParseStream(var self, allowMultiple: Bool) -> List[Value] ! String {
+		let docs: List[Value] = List[Value].WithCapacity(1)
+		var sawDirectives = false
+
+		for self.pos < self.src.Len() {
+			let next = try self.PeekNextBlockLine()
+			if next.isEof {
+				if sawDirectives {
+					return .Err(FormatLineErr(self.line, "expected '---' after YAML directive"))
+				}
+				break
+			}
+
+			// Directives (`%YAML 1.2`, `%TAG ...`) at column 0 before `---`
+			if next.indent == 0 && !next.isDocMarker && self.src.ByteAt(next.contentPos) == b'%' {
+				if docs.Len() > 0 && !sawDirectives {
+				}
+				// Directives before a subsequent document are valid only when followed by `---`.
+				self.AdvanceToLine(next)
+				for self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b'\n' {
+					self.AdvanceByte()
+				}
+				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'\n' {
+					self.AdvanceByte()
+				}
+				sawDirectives = true
+				continue
+			}
+
+			if next.isDocMarker {
+				self.pos = next.contentPos
+				self.line = next.line
+				self.col = 0
+				if IsDocStartAt(self.src, self.pos) {
+					if !allowMultiple && docs.Len() >= 1 {
+						return .Err(FormatLineErr(self.line, "multiple YAML documents found in stream; use ParseAll"))
+					}
+					self.ResetDocumentState()
+					sawDirectives = false
+					self.AdvanceCount(3) // '---'
+					let doc = try self.ParseDocAfterStartMarker()
+					docs.Push(doc)
+					continue
+				}
+				if IsDocEndAt(self.src, self.pos) {
+					if sawDirectives {
+						return .Err(FormatLineErr(self.line, "expected '---' after YAML directive before '...'"))
+					}
+					self.AdvanceCount(3) // '...'
+					_ = try self.ConsumeRestOfLine()
+					continue
+				}
+			}
+
+			if sawDirectives {
+				return .Err(FormatLineErr(next.line, "expected '---' after YAML directive"))
+			}
+			if !allowMultiple && docs.Len() >= 1 {
+				return .Err(FormatLineErr(next.line, "multiple YAML documents found in stream; use ParseAll"))
+			}
+			self.ResetDocumentState()
+			self.AdvanceToLine(next)
+			let doc = try self.ParseBareDocument(next.indent)
+			docs.Push(doc)
+		}
+
+		.Ok(docs)
+	}
+}
+
+fun ValidateCollectionTag(v: Value, tag: String, lineNum: I64) -> Value ! String {
+	if tag == "" || tag == "!" { return .Ok(v) }
+	if tag == "!!map" || tag == "!<tag:yaml.org,2002:map>" {
+		match v {
+			.Map(_) => return .Ok(v)
+			_ => return .Err(FormatLineErr(lineNum, "expected mapping for !!map tag"))
+		}
+	}
+	if tag == "!!seq" || tag == "!<tag:yaml.org,2002:seq>" {
+		match v {
+			.Seq(_) => return .Ok(v)
+			_ => return .Err(FormatLineErr(lineNum, "expected sequence for !!seq tag"))
+		}
+	}
+	if tag == "!!str" || tag == "!<tag:yaml.org,2002:str>" || tag == "!!int" || tag == "!<tag:yaml.org,2002:int>" || tag == "!!float" || tag == "!<tag:yaml.org,2002:float>" || tag == "!!bool" || tag == "!<tag:yaml.org,2002:bool>" || tag == "!!null" || tag == "!<tag:yaml.org,2002:null>" {
+		return .Err(FormatLineErr(lineNum, "scalar tag '" + tag + "' cannot be applied to a collection"))
+	}
+	.Ok(v)
+}
+
+fun AssembleBlockScalarLines(lines: List[String], isFolded: Bool, chomp: ChompMode) -> String ! String {
+	var lastNonEmpty: I64 = -1
+	var i = 0
+	for i < lines.Len() {
+		if lines[i].Len() > 0 {
+			lastNonEmpty = i
+		}
+		i += 1
+	}
+
+	if lastNonEmpty < 0 {
+		match chomp {
+			.Keep => {
+				let sb = StringBuilder.New()
+				AppendNewlines(sb, lines.Len())
+				return .Ok(sb.Build())
+			}
+			_ => return .Ok("")
+		}
+	}
+
+	let trailingEmpty = lines.Len() - 1 - lastNonEmpty
+	let sb = StringBuilder.New()
+
+	if !isFolded {
+		i = 0
+		for i <= lastNonEmpty {
+			if i > 0 {
+				sb.AppendByte(b'\n')
+			}
+			sb.Append(lines[i])
+			i += 1
+		}
+	} else {
+		var prevNonEmptyIdx: I64 = -1
+		i = 0
+		for i <= lastNonEmpty {
+			let s = lines[i]
+			if s.Len() > 0 {
+				if prevNonEmptyIdx < 0 {
+					if i > 0 {
+						AppendNewlines(sb, i)
+					}
+					sb.Append(s)
+				} else {
+					let emptyBetween = i - prevNonEmptyIdx - 1
+					let prevS = lines[prevNonEmptyIdx]
+					let prevMore = IsHorizWs(prevS.ByteAt(0))
+					let currMore = IsHorizWs(s.ByteAt(0))
+					if !prevMore && !currMore {
+						if emptyBetween == 0 {
+							sb.AppendByte(b' ')
+						} else {
+							AppendNewlines(sb, emptyBetween)
+						}
+					} else {
+						AppendNewlines(sb, emptyBetween + 1)
+					}
+					sb.Append(s)
+				}
+				prevNonEmptyIdx = i
+			}
+			i += 1
+		}
+	}
+
+	match chomp {
+		.Strip => {}
+		.Clip => sb.AppendByte(b'\n')
+		.Keep => {
+			sb.AppendByte(b'\n')
+			if trailingEmpty > 0 {
+				AppendNewlines(sb, trailingEmpty)
+			}
+		}
+	}
+
+	.Ok(sb.Build())
+}
+
+/// Parses a single YAML 1.2 document into a `Value` AST (returns `Value.Null` for an empty document).
+pub fun Parse(src: String) -> Value ! String {
+	let clean = try PreprocessYamlInput(src)
+	var parser = YamlParser.New(clean)
+	let docs = try parser.ParseStream(false)
+	if docs.Len() == 0 { return .Ok(.Null) }
+	.Ok(docs[0])
+}
+
+/// Parses a multi-document YAML 1.2 stream (`---` / `...`) into a `List[Value]`.
+pub fun ParseAll(src: String) -> List[Value] ! String {
+	let clean = try PreprocessYamlInput(src)
+	var parser = YamlParser.New(clean)
+	parser.ParseStream(true)
+}

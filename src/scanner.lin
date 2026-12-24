@@ -1,0 +1,324 @@
+def YamlParser {
+	fun ParseDoubleQuoted(var self, minIndent: I64) -> String ! String {
+		let startLine = self.line
+		let n = self.src.Len()
+		// Fast path: no escapes/newlines means the literal slice is already the decoded string.
+		var p = self.pos + 1
+		for p < n {
+			let fb = self.src.ByteAt(p)
+			if fb == b'"' {
+				let contentStart = self.pos + 1
+				self.col += p + 1 - self.pos
+				self.pos = p + 1
+				return .Ok(self.src.Slice(contentStart, p))
+			}
+			if fb == b'\\' || fb == b'\n' { break }
+			p += 1
+		}
+		self.AdvanceByte() // '"'
+		let sb = StringBuilder.WithCapacity(32)
+		var pendingStart: I64 = -1
+		var pendingEnd: I64 = -1
+		var segStart = self.pos
+
+		for self.pos < n {
+			let b = self.src.ByteAt(self.pos)
+			if IsHorizWs(b) {
+				if segStart < self.pos {
+					sb.Append(self.src.Slice(segStart, self.pos))
+				}
+				let wsStart = self.pos
+				for self.pos < n && IsHorizWs(self.src.ByteAt(self.pos)) {
+					self.AdvanceByte()
+				}
+				pendingStart = wsStart
+				pendingEnd = self.pos
+				segStart = self.pos
+				continue
+			}
+			if b == b'"' {
+				if segStart < self.pos {
+					sb.Append(self.src.Slice(segStart, self.pos))
+				}
+				if pendingStart >= 0 {
+					sb.Append(self.src.Slice(pendingStart, pendingEnd))
+				}
+				self.AdvanceByte()
+				return .Ok(sb.Build())
+			}
+			if b == b'\n' {
+				// Unescaped line break: discard unescaped trailing horizontal whitespace on this line,
+				// but preserve whitespace that came directly from an escape like `\t` or `\ `.
+				if segStart < self.pos {
+					sb.Append(self.src.Slice(segStart, self.pos))
+				}
+				pendingStart = -1
+				pendingEnd = -1
+				_ = try self.ConsumeFoldedQuotedNewlines(minIndent, sb)
+				segStart = self.pos
+				continue
+			}
+			if pendingStart >= 0 {
+				sb.Append(self.src.Slice(pendingStart, pendingEnd))
+				pendingStart = -1
+				pendingEnd = -1
+			}
+			if b == b'\\' {
+				if segStart < self.pos {
+					sb.Append(self.src.Slice(segStart, self.pos))
+				}
+				self.AdvanceByte() // '\\'
+				if self.pos >= n {
+					return .Err(FormatLineErr(startLine, "unterminated escape sequence in double-quoted string"))
+				}
+				let esc = self.src.ByteAt(self.pos)
+				if esc == b'\n' {
+					// Escaped line continuation: omit line break and leading whitespace on next line(s).
+					self.AdvanceByte()
+					for self.pos < n && IsHorizWs(self.src.ByteAt(self.pos)) {
+						self.AdvanceByte()
+					}
+					segStart = self.pos
+					continue
+				}
+				if esc == b'0' {
+					sb.AppendByte(0 as U8)
+					self.AdvanceByte()
+				} else if esc == b'a' {
+					sb.AppendByte(0x07 as U8)
+					self.AdvanceByte()
+				} else if esc == b'b' {
+					sb.AppendByte(0x08 as U8)
+					self.AdvanceByte()
+				} else if esc == b't' || esc == b'\t' {
+					sb.AppendByte(b'\t')
+					self.AdvanceByte()
+				} else if esc == b'n' {
+					sb.AppendByte(b'\n')
+					self.AdvanceByte()
+				} else if esc == b'v' {
+					sb.AppendByte(0x0B as U8)
+					self.AdvanceByte()
+				} else if esc == b'f' {
+					sb.AppendByte(0x0C as U8)
+					self.AdvanceByte()
+				} else if esc == b'r' {
+					sb.AppendByte(b'\r')
+					self.AdvanceByte()
+				} else if esc == b'e' {
+					sb.AppendByte(0x1B as U8)
+					self.AdvanceByte()
+				} else if esc == b' ' {
+					sb.AppendByte(b' ')
+					self.AdvanceByte()
+				} else if esc == b'"' {
+					sb.AppendByte(b'"')
+					self.AdvanceByte()
+				} else if esc == b'/' {
+					sb.AppendByte(b'/')
+					self.AdvanceByte()
+				} else if esc == b'\\' {
+					sb.AppendByte(b'\\')
+					self.AdvanceByte()
+				} else if esc == b'N' {
+					if let .Some(ch) = Char.FromCode(0x85) {
+						sb.AppendChar(ch)
+					}
+					self.AdvanceByte()
+				} else if esc == b'_' {
+					if let .Some(ch) = Char.FromCode(0xA0) {
+						sb.AppendChar(ch)
+					}
+					self.AdvanceByte()
+				} else if esc == b'L' {
+					if let .Some(ch) = Char.FromCode(0x2028) {
+						sb.AppendChar(ch)
+					}
+					self.AdvanceByte()
+				} else if esc == b'P' {
+					if let .Some(ch) = Char.FromCode(0x2029) {
+						sb.AppendChar(ch)
+					}
+					self.AdvanceByte()
+				} else if esc == b'x' {
+					self.AdvanceByte()
+					let code = try self.ParseHexEscapeCode(2)
+					match Char.FromCode(code as U32) {
+						.Some(ch) => sb.AppendChar(ch)
+						.None => return .Err(FormatLineErr(self.line, "invalid \\x escape code"))
+					}
+				} else if esc == b'u' {
+					self.AdvanceByte()
+					let code = try self.ParseHexEscapeCode(4)
+					if code >= 0xD800 && code <= 0xDBFF {
+						if self.pos + 2 <= n && self.src.ByteAt(self.pos) == b'\\' && self.src.ByteAt(self.pos + 1) == b'u' {
+							self.AdvanceCount(2)
+							let low = try self.ParseHexEscapeCode(4)
+							if low < 0xDC00 || low > 0xDFFF {
+								return .Err(FormatLineErr(self.line, "invalid UTF-16 low surrogate in \\u escape"))
+							}
+							let combined = 0x10000 + (code - 0xD800 << 10) + (low - 0xDC00)
+							match Char.FromCode(combined as U32) {
+								.Some(ch) => sb.AppendChar(ch)
+								.None => return .Err(FormatLineErr(self.line, "invalid Unicode surrogate pair"))
+							}
+						} else {
+							return .Err(FormatLineErr(self.line, "unpaired UTF-16 high surrogate in \\u escape"))
+						}
+					} else {
+						match Char.FromCode(code as U32) {
+							.Some(ch) => sb.AppendChar(ch)
+							.None => return .Err(FormatLineErr(self.line, "invalid Unicode scalar in \\u escape"))
+						}
+					}
+				} else if esc == b'U' {
+					self.AdvanceByte()
+					let code = try self.ParseHexEscapeCode(8)
+					match Char.FromCode(code as U32) {
+						.Some(ch) => sb.AppendChar(ch)
+						.None => return .Err(FormatLineErr(self.line, "invalid Unicode scalar in \\U escape"))
+					}
+				} else {
+					return .Err(FormatLineErr(self.line, "unknown escape sequence '\\" + self.src.Slice(self.pos, self.pos + 1) + "'"))
+				}
+				segStart = self.pos
+				continue
+			}
+			// Ordinary byte: keep extending the contiguous literal run.
+			self.AdvanceByte()
+		}
+		.Err(FormatLineErr(startLine, "unterminated double-quoted string"))
+	}
+
+	// --- Block Scalars (`|` and `>`) ---
+
+	fun ParseBlockScalar(var self, baseIndent: I64) -> String ! String {
+		let headerLine = self.line
+		let isFolded = self.src.ByteAt(self.pos) == b'>'
+		self.AdvanceByte() // '|' or '>'
+
+		var chomp = ChompMode.Clip
+		var sawChomp = false
+		var explicitIndent: I64 = 0
+
+		for self.pos < self.src.Len() {
+			let b = self.src.ByteAt(self.pos)
+			if (b == b'-' || b == b'+') && !sawChomp {
+				sawChomp = true
+				chomp = if b == b'-' { .Strip } else { .Keep }
+				self.AdvanceByte()
+				continue
+			}
+			if b >= b'1' && b <= b'9' && explicitIndent == 0 {
+				explicitIndent = (b - b'0') as I64
+				self.AdvanceByte()
+				continue
+			}
+			if b == b'0' && explicitIndent == 0 {
+				return .Err(FormatLineErr(headerLine, "block scalar indentation indicator cannot be '0'"))
+			}
+			break
+		}
+
+		if self.pos < self.src.Len() {
+			let nextB = self.src.ByteAt(self.pos)
+			if nextB != b'\n' && !IsHorizWs(nextB) {
+				return .Err(FormatLineErr(headerLine, "invalid character in block scalar header"))
+			}
+		}
+		_ = try self.ConsumeRestOfLine()
+
+		let minRequired = if baseIndent < 0 { 0 } else { baseIndent + 1 }
+		var contentIndent: I64 = -1
+		if explicitIndent > 0 {
+			let base = if baseIndent < 0 { 0 } else { baseIndent }
+			contentIndent = base + explicitIndent
+		}
+
+		let lines: List[String] = []
+		var maxLeadingEmptySpaces: I64 = 0
+		let n = self.src.Len()
+
+		for self.pos < n {
+			let lineStartPos = self.pos
+			let lineStartNum = self.line
+			if IsDocMarkerAt(self.src, self.pos) { break }
+			var spaces = 0
+			for self.pos < n && self.src.ByteAt(self.pos) == b' ' {
+				if contentIndent >= 0 && spaces == contentIndent { break }
+				self.AdvanceByte()
+				spaces += 1
+			}
+
+			if contentIndent < 0 {
+				// Auto-detecting contentIndent from first non-empty content line
+				if self.pos >= n {
+					if spaces > maxLeadingEmptySpaces {
+						maxLeadingEmptySpaces = spaces
+					}
+					lines.Push("")
+					break
+				}
+				let b = self.src.ByteAt(self.pos)
+				if b == b'\n' {
+					if spaces > maxLeadingEmptySpaces {
+						maxLeadingEmptySpaces = spaces
+					}
+					lines.Push("")
+					self.AdvanceByte()
+					continue
+				}
+				if spaces < minRequired {
+					if b == b'\t' {
+						return .Err(FormatLineErr(lineStartNum, "tab character '\\t' cannot be used for indentation"))
+					}
+					// Dedented line belongs to outer block; rewind to start of this line and finish block scalar.
+					self.pos = lineStartPos
+					self.line = lineStartNum
+					self.col = 0
+					break
+				}
+				if spaces < maxLeadingEmptySpaces {
+					return .Err(FormatLineErr(lineStartNum, "leading all-spaces line in block scalar has more spaces than first content line"))
+				}
+				contentIndent = spaces
+			} else {
+				// contentIndent is already known
+				if spaces < contentIndent {
+					if self.pos >= n {
+						lines.Push("")
+						break
+					}
+					let b = self.src.ByteAt(self.pos)
+					if b == b'\n' {
+						lines.Push("")
+						self.AdvanceByte()
+						continue
+					}
+					if b == b'\t' {
+						return .Err(FormatLineErr(lineStartNum, "tab character '\\t' cannot be used for indentation"))
+					}
+					// Non-empty line with < contentIndent spaces terminates block scalar.
+					self.pos = lineStartPos
+					self.line = lineStartNum
+					self.col = 0
+					break
+				}
+			}
+
+			// Consume content of this line from self.pos to '\n' or EOF.
+			let textStart = self.pos
+			for self.pos < n && self.src.ByteAt(self.pos) != b'\n' {
+				self.AdvanceByte()
+			}
+			lines.Push(self.src.Slice(textStart, self.pos))
+			if self.pos < n && self.src.ByteAt(self.pos) == b'\n' {
+				self.AdvanceByte()
+			}
+		}
+
+		AssembleBlockScalarLines(lines, isFolded, chomp)
+	}
+
+	// --- Block Mapping Key Lookahead & Plain Scalars ---
+}

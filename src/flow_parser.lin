@@ -1,0 +1,599 @@
+def YamlParser {
+	fun TryScanBlockMappingKey(self) -> Bool {
+		let n = self.src.Len()
+		var p = self.pos
+		if p >= n { return false }
+
+		// Skip optional inline node properties (&anchor / !tag) on the same line
+		for p < n {
+			let pb = self.src.ByteAt(p)
+			if pb == b'&' {
+				p += 1
+				let s = p
+				for p < n && !IsHorizWs(self.src.ByteAt(p)) && self.src.ByteAt(p) != b'\n' && !IsFlowIndicator(self.src.ByteAt(p)) {
+					p += 1
+				}
+				if p == s { return false }
+				for p < n && IsHorizWs(self.src.ByteAt(p)) {
+					p += 1
+				}
+				continue
+			}
+			if pb == b'!' {
+				p += 1
+				if p < n && self.src.ByteAt(p) == b'<' {
+					p += 1
+					for p < n && self.src.ByteAt(p) != b'>' && self.src.ByteAt(p) != b'\n' {
+						p += 1
+					}
+					if p >= n || self.src.ByteAt(p) != b'>' { return false }
+					p += 1
+				} else {
+					for p < n && !IsHorizWs(self.src.ByteAt(p)) && self.src.ByteAt(p) != b'\n' && !IsFlowIndicator(self.src.ByteAt(p)) {
+						p += 1
+					}
+				}
+				for p < n && IsHorizWs(self.src.ByteAt(p)) {
+					p += 1
+				}
+				continue
+			}
+			break
+		}
+
+		if p >= n { return false }
+		let b0 = self.src.ByteAt(p)
+		if b0 == b'\n' || b0 == b'#' || b0 == b'|' || b0 == b'>' || b0 == b'[' || b0 == b'{' {
+			return false
+		}
+		if self.IsBlockSeqIndicatorAt(p) { return false }
+		if self.IsExplicitKeyIndicatorAt(p) { return true }
+
+		if b0 == b'"' {
+			p += 1
+			for p < n {
+				let c = self.src.ByteAt(p)
+				if c == b'\n' { return false }
+				if c == b'\\' {
+					if p + 1 >= n || self.src.ByteAt(p + 1) == b'\n' { return false }
+					p += 2
+					continue
+				}
+				if c == b'"' {
+					p += 1
+					for p < n && IsHorizWs(self.src.ByteAt(p)) {
+						p += 1
+					}
+					return p < n && self.src.ByteAt(p) == b':'
+				}
+				p += 1
+			}
+			return false
+		}
+
+		if b0 == b'\'' {
+			p += 1
+			for p < n {
+				let c = self.src.ByteAt(p)
+				if c == b'\n' { return false }
+				if c == b'\'' {
+					if p + 1 < n && self.src.ByteAt(p + 1) == b'\'' {
+						p += 2
+						continue
+					}
+					p += 1
+					for p < n && IsHorizWs(self.src.ByteAt(p)) {
+						p += 1
+					}
+					return p < n && self.src.ByteAt(p) == b':'
+				}
+				p += 1
+			}
+			return false
+		}
+
+		// Plain unquoted key candidate on single line
+		var prevWs = false
+		for p < n {
+			let c = self.src.ByteAt(p)
+			if c == b'\n' { return false }
+			if c == b'#' && prevWs { return false }
+			if c == b':' && IsBlockPlainColonSep(self.src, p + 1) { return true }
+			prevWs = IsHorizWs(c)
+			p += 1
+		}
+		false
+	}
+
+	fun ParseBlockMappingKey(var self) -> ParsedKey ! String {
+		let keyLine = self.line
+		let props = try self.ParseNodeProps(false)
+		_ = try self.StartAnchor(props.anchor, keyLine)
+
+		var keyVal = Value.Null
+		var isQuoted = false
+
+		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'"' {
+			isQuoted = true
+			let s = try self.ParseDoubleQuoted(-1)
+			keyVal = try ApplyScalarTag(s, false, props.tag, keyLine)
+		} else if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'\'' {
+			isQuoted = true
+			let s = try self.ParseSingleQuoted(-1)
+			keyVal = try ApplyScalarTag(s, false, props.tag, keyLine)
+		} else if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'*' {
+			if props.tag != "" {
+				return .Err(FormatLineErr(keyLine, "alias node cannot have a tag"))
+			}
+			keyVal = try self.ParseAlias(false)
+		} else {
+			let start = self.pos
+			var prevWs = false
+			for self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b'\n' {
+				let c = self.src.ByteAt(self.pos)
+				if c == b'#' && prevWs { break }
+				if c == b':' && IsBlockPlainColonSep(self.src, self.pos + 1) { break }
+				prevWs = IsHorizWs(c)
+				self.AdvanceByte()
+			}
+			let rawKey = self.src.Slice(start, self.pos).TrimRight()
+			if props.tag == "!!str" || props.tag == "!" || props.tag == "!<tag:yaml.org,2002:str>" {
+				isQuoted = true
+			}
+			keyVal = try ApplyScalarTag(rawKey, true, props.tag, keyLine)
+		}
+
+		self.FinishAnchor(props.anchor, keyVal)
+		self.SkipHorizWs()
+		if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b':' {
+			return .Err(FormatLineErr(keyLine, "expected ':' after mapping key"))
+		}
+		self.AdvanceByte() // ':'
+		let keyStr = try ScalarValueToKeyString(keyVal, keyLine)
+		.Ok(ParsedKey{ key: keyStr; isQuoted: isQuoted })
+	}
+
+	fun ScanBlockPlainSegmentOnLine(var self) -> ScannedPlainSeg ! String {
+		let segLine = self.line
+		let start = self.pos
+		var prevWs = false
+		for self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b'\n' {
+			let b = self.src.ByteAt(self.pos)
+			if b == b'#' && prevWs { break }
+			if b == b':' && IsBlockPlainColonSep(self.src, self.pos + 1) {
+				return .Err(FormatLineErr(segLine, "unexpected ':' in unquoted plain scalar"))
+			}
+			prevWs = IsHorizWs(b)
+			self.AdvanceByte()
+		}
+		let seg = self.src.Slice(start, self.pos).TrimRight()
+		let hadComment = self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'#'
+		_ = try self.ConsumeRestOfLine()
+		.Ok(ScannedPlainSeg{ seg: seg; hadComment: hadComment })
+	}
+
+	fun ParseBlockPlainScalar(var self, minIndent: I64) -> String ! String {
+		let firstScan = try self.ScanBlockPlainSegmentOnLine()
+		if firstScan.hadComment { return .Ok(firstScan.seg) }
+		let n = self.src.Len()
+		var sb: ?StringBuilder = .None
+
+		for self.pos < n {
+			var p = self.pos
+			var curLine = self.line
+			var emptyLines = 0
+			var foundCont = false
+			var contIndent = 0
+
+			for p < n {
+				if IsDocMarkerAt(self.src, p) { break }
+				var spaces = 0
+				for p < n && self.src.ByteAt(p) == b' ' {
+					p += 1
+					spaces += 1
+				}
+				if p >= n { break }
+				let b = self.src.ByteAt(p)
+				if b == b'\n' {
+					emptyLines += 1
+					p += 1
+					curLine += 1
+					continue
+				}
+				if b == b'#' {
+					// A comment interrupts a multiline plain scalar in YAML 1.2.
+					break
+				}
+				if b == b'\t' {
+					var q = p
+					for q < n && IsHorizWs(self.src.ByteAt(q)) {
+						q += 1
+					}
+					if q >= n { break }
+					let qb = self.src.ByteAt(q)
+					if qb == b'\n' {
+						emptyLines += 1
+						p = q + 1
+						curLine += 1
+						continue
+					}
+					if qb == b'#' { break }
+					if spaces <= minIndent {
+						return .Err(FormatLineErr(curLine, "tab character '\\t' cannot be used for indentation"))
+					}
+				}
+				if spaces <= minIndent { break }
+				if self.IsBlockSeqIndicatorAt(p) { break }
+				foundCont = true
+				contIndent = spaces
+				break
+			}
+
+			if !foundCont { break }
+
+			self.pos = p
+			self.line = curLine
+			self.col = contIndent
+			self.SkipHorizWs()
+			if self.TryScanBlockMappingKey() {
+				return .Err(FormatLineErr(self.line, "unexpected mapping entry inside multiline plain scalar"))
+			}
+
+			let nextScan = try self.ScanBlockPlainSegmentOnLine()
+			match sb {
+				.Some(builder) => {
+					if emptyLines == 0 {
+						builder.AppendByte(b' ')
+					} else {
+						AppendNewlines(builder, emptyLines)
+					}
+					builder.Append(nextScan.seg)
+				}
+				.None => {
+					let builder = StringBuilder.New()
+					builder.Append(firstScan.seg)
+					if emptyLines == 0 {
+						builder.AppendByte(b' ')
+					} else {
+						AppendNewlines(builder, emptyLines)
+					}
+					builder.Append(nextScan.seg)
+					sb = .Some(builder)
+				}
+			}
+			if nextScan.hadComment { break }
+		}
+
+		match sb {
+			.Some(builder) => .Ok(builder.Build())
+			.None => .Ok(firstScan.seg)
+		}
+	}
+
+	// --- Block Collections & Nodes ---
+
+	fun ApplyMergeValue(self, mergeVal: Value, mergeMaps: List[Map[String, Value]], lineNum: I64) -> Bool ! String {
+		var out = mergeMaps
+		match mergeVal {
+			.Map(m) => {
+				out.Push(m)
+				.Ok(true)
+			}
+			.Seq(items) => {
+				for item in items {
+					match item {
+						.Map(m) => out.Push(m)
+						_ => return .Err(FormatLineErr(lineNum, "merge key '<<' sequence elements must all be mappings"))
+					}
+				}
+				.Ok(true)
+			}
+			_ => .Err(FormatLineErr(lineNum, "merge key '<<' value must be a mapping or sequence of mappings"))
+		}
+	}
+
+	fun FinalizeMergedMap(self, explicit: Map[String, Value], mergeMaps: List[Map[String, Value]]) -> Value {
+		if mergeMaps.Len() == 0 { return .Map(explicit) }
+		var combined: Map[String, Value] = [:]
+		let expKeys = explicit.Keys()
+		for ek in expKeys {
+			if let .Some(ev) = explicit.Get(ek) {
+				combined.Set(ek, ev)
+			}
+		}
+		// Earlier maps in mergeMaps have higher precedence than later maps, and explicit keys override all.
+		for mm in mergeMaps {
+			let mks = mm.Keys()
+			for mk in mks {
+				if !combined.Has(mk) {
+					if let .Some(mv) = mm.Get(mk) {
+						combined.Set(mk, mv)
+					}
+				}
+			}
+		}
+		.Map(combined)
+	}
+
+	fun ParseBlockMapping(var self, mapIndent: I64, depth: I64) -> Value ! String {
+		if depth > MAX_NESTING_DEPTH {
+			return .Err(FormatLineErr(self.line, "maximum YAML nesting depth exceeded"))
+		}
+		var explicit: Map[String, Value] = [:]
+		let mergeMaps: List[Map[String, Value]] = []
+		var firstEntryInline = self.col == mapIndent && self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b'\n'
+
+		for true {
+			if !firstEntryInline {
+				let nextLine = try self.PeekNextBlockLine()
+				if nextLine.isEof || nextLine.isDocMarker || nextLine.indent < mapIndent {
+					break
+				}
+				if nextLine.indent > mapIndent {
+					return .Err(FormatLineErr(nextLine.line, "unexpected indentation in block mapping"))
+				}
+				self.AdvanceToLine(nextLine)
+				if !self.TryScanBlockMappingKey() {
+					return .Err(FormatLineErr(self.line, "expected mapping key: value entry"))
+				}
+			}
+			firstEntryInline = false
+
+			let entryLine = self.line
+			var keyStr = ""
+			var isQuotedKey = false
+			var val = Value.Null
+
+			if self.IsExplicitKeyIndicatorAt(self.pos) {
+				self.AdvanceByte() // '?'
+				self.SkipHorizWs()
+				var keyNode = Value.Null
+				if self.AtLineEndOrComment() {
+					_ = try self.ConsumeRestOfLine()
+					let kLine = try self.PeekNextBlockLine()
+					if !kLine.isEof && !kLine.isDocMarker && kLine.indent > mapIndent {
+						self.AdvanceToLine(kLine)
+						keyNode = try self.ParseBlockStartAtCurrentPos(mapIndent, depth + 1)
+					}
+				} else {
+					if self.pos < self.src.Len() && (self.src.ByteAt(self.pos) == b'"' || self.src.ByteAt(self.pos) == b'\'') {
+						isQuotedKey = true
+					}
+					keyNode = try self.ParseInlineOrAnnotatedBlockNode(mapIndent, false, depth + 1)
+				}
+				keyStr = try ScalarValueToKeyString(keyNode, entryLine)
+				let vLine = try self.PeekNextBlockLine()
+				if !vLine.isEof && !vLine.isDocMarker && vLine.indent == mapIndent && self.IsExplicitValIndicatorAt(vLine.contentPos) {
+					self.AdvanceToLine(vLine)
+					self.AdvanceByte() // ':'
+					val = try self.ParseBlockMappingValue(mapIndent, depth + 1)
+				}
+			} else {
+				let parsedKey = try self.ParseBlockMappingKey()
+				keyStr = parsedKey.key
+				isQuotedKey = parsedKey.isQuoted
+				val = try self.ParseBlockMappingValue(mapIndent, depth + 1)
+			}
+
+			if !isQuotedKey && keyStr == "<<" {
+				_ = try self.ApplyMergeValue(val, mergeMaps, entryLine)
+			} else {
+				explicit.Set(keyStr, val)
+			}
+		}
+
+		.Ok(self.FinalizeMergedMap(explicit, mergeMaps))
+	}
+
+	fun ParseBlockMappingValue(var self, mapIndent: I64, depth: I64) -> Value ! String {
+		self.SkipHorizWs()
+		if self.AtLineEndOrComment() {
+			_ = try self.ConsumeRestOfLine()
+			let nextLine = try self.PeekNextBlockLine()
+			if nextLine.isEof || nextLine.isDocMarker { return .Ok(.Null) }
+			if nextLine.indent > mapIndent {
+				self.AdvanceToLine(nextLine)
+				return self.ParseBlockStartAtCurrentPos(mapIndent, depth)
+			}
+			if nextLine.indent == mapIndent && self.IsBlockSeqIndicatorAt(nextLine.contentPos) {
+				self.AdvanceToLine(nextLine)
+				return self.ParseBlockSequence(mapIndent, depth)
+			}
+			return .Ok(.Null)
+		}
+		if self.IsBlockSeqIndicatorAt(self.pos) {
+			return .Err(FormatLineErr(self.line, "block sequence cannot start on the same line as a mapping key"))
+		}
+		self.ParseInlineOrAnnotatedBlockNode(mapIndent, true, depth)
+	}
+
+	fun ParseBlockSequence(var self, seqIndent: I64, depth: I64) -> Value ! String {
+		if depth > MAX_NESTING_DEPTH {
+			return .Err(FormatLineErr(self.line, "maximum YAML nesting depth exceeded"))
+		}
+		let items: List[Value] = []
+		var firstInline = self.col == seqIndent && self.IsBlockSeqIndicatorAt(self.pos)
+
+		for true {
+			if !firstInline {
+				let nextLine = try self.PeekNextBlockLine()
+				if nextLine.isEof || nextLine.isDocMarker || nextLine.indent < seqIndent {
+					break
+				}
+				if nextLine.indent > seqIndent {
+					return .Err(FormatLineErr(nextLine.line, "unexpected indentation in block sequence"))
+				}
+				if !self.IsBlockSeqIndicatorAt(nextLine.contentPos) { break }
+				self.AdvanceToLine(nextLine)
+			}
+			firstInline = false
+
+			let dashLine = self.line
+			self.AdvanceByte() // '-'
+
+			// Count spaces after '-'
+			for self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b' ' {
+				self.AdvanceByte()
+			}
+			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'\t' {
+				// Check whether tab is just before comment/EOL or before compact block node
+				var q = self.pos
+				for q < self.src.Len() && IsHorizWs(self.src.ByteAt(q)) {
+					q += 1
+				}
+				if q >= self.src.Len() || self.src.ByteAt(q) == b'\n' || self.src.ByteAt(q) == b'#' {
+					self.SkipHorizWs()
+				} else {
+					return .Err(FormatLineErr(dashLine, "tab character '\\t' cannot be used for indentation after '-'"))
+				}
+			}
+
+			if self.AtLineEndOrComment() {
+				_ = try self.ConsumeRestOfLine()
+				let nextLine = try self.PeekNextBlockLine()
+				if nextLine.isEof || nextLine.isDocMarker || nextLine.indent <= seqIndent {
+					items.Push(.Null)
+				} else {
+					self.AdvanceToLine(nextLine)
+					let elem = try self.ParseBlockStartAtCurrentPos(seqIndent, depth + 1)
+					items.Push(elem)
+				}
+				continue
+			}
+
+			let itemCol = self.col
+			if self.IsBlockSeqIndicatorAt(self.pos) {
+				let subSeq = try self.ParseBlockSequence(itemCol, depth + 1)
+				items.Push(subSeq)
+			} else if self.TryScanBlockMappingKey() {
+				let subMap = try self.ParseBlockMapping(itemCol, depth + 1)
+				items.Push(subMap)
+			} else {
+				let elem = try self.ParseInlineOrAnnotatedBlockNode(seqIndent, false, depth + 1)
+				items.Push(elem)
+			}
+		}
+
+		.Ok(.Seq(items))
+	}
+
+	fun ParseBlockStartAtCurrentPos(var self, minIndent: I64, depth: I64) -> Value ! String {
+		let curIndent = self.col
+		if self.IsBlockSeqIndicatorAt(self.pos) {
+			return self.ParseBlockSequence(curIndent, depth)
+		}
+		if self.TryScanBlockMappingKey() {
+			return self.ParseBlockMapping(curIndent, depth)
+		}
+		self.ParseInlineOrAnnotatedBlockNode(minIndent, false, depth)
+	}
+
+	fun ParseInlineOrAnnotatedBlockNode(var self, minIndent: I64, allowIndentlessSeq: Bool, depth: I64) -> Value ! String {
+		if depth > MAX_NESTING_DEPTH {
+			return .Err(FormatLineErr(self.line, "maximum YAML nesting depth exceeded"))
+		}
+		let nodeLine = self.line
+		let props = try self.ParseNodeProps(false)
+		_ = try self.StartAnchor(props.anchor, nodeLine)
+
+		if self.AtLineEndOrComment() {
+			_ = try self.ConsumeRestOfLine()
+			let nextLine = try self.PeekNextBlockLine()
+			var val = Value.Null
+			if !nextLine.isEof && !nextLine.isDocMarker && nextLine.indent > minIndent {
+				self.AdvanceToLine(nextLine)
+				val = try self.ParseBlockStartAtCurrentPos(minIndent, depth + 1)
+				val = try ValidateCollectionTag(val, props.tag, nodeLine)
+			} else if allowIndentlessSeq && !nextLine.isEof && !nextLine.isDocMarker && nextLine.indent == minIndent && self.IsBlockSeqIndicatorAt(nextLine.contentPos) {
+				self.AdvanceToLine(nextLine)
+				val = try self.ParseBlockSequence(minIndent, depth + 1)
+				val = try ValidateCollectionTag(val, props.tag, nodeLine)
+			} else {
+				val = try ApplyScalarTag("", true, props.tag, nodeLine)
+			}
+			self.FinishAnchor(props.anchor, val)
+			return .Ok(val)
+		}
+
+		let b = self.src.ByteAt(self.pos)
+		var val = Value.Null
+
+		if b == b'*' {
+			if props.tag != "" {
+				return .Err(FormatLineErr(nodeLine, "alias node cannot have a tag"))
+			}
+			val = try self.ParseAlias(false)
+			_ = try self.ConsumeRestOfLine()
+		} else if b == b'|' || b == b'>' {
+			let s = try self.ParseBlockScalar(minIndent)
+			val = try ApplyScalarTag(s, false, props.tag, nodeLine)
+		} else if b == b'[' {
+			val = try self.ParseFlowSeq(minIndent, depth + 1)
+			val = try ValidateCollectionTag(val, props.tag, nodeLine)
+			_ = try self.ConsumeRestOfLine()
+		} else if b == b'{' {
+			val = try self.ParseFlowMap(minIndent, depth + 1)
+			val = try ValidateCollectionTag(val, props.tag, nodeLine)
+			_ = try self.ConsumeRestOfLine()
+		} else if b == b'"' {
+			let s = try self.ParseDoubleQuoted(minIndent)
+			val = try ApplyScalarTag(s, false, props.tag, nodeLine)
+			_ = try self.ConsumeRestOfLine()
+		} else if b == b'\'' {
+			let s = try self.ParseSingleQuoted(minIndent)
+			val = try ApplyScalarTag(s, false, props.tag, nodeLine)
+			_ = try self.ConsumeRestOfLine()
+		} else {
+			let raw = try self.ParseBlockPlainScalar(minIndent)
+			val = try ApplyScalarTag(raw, true, props.tag, nodeLine)
+		}
+
+		self.FinishAnchor(props.anchor, val)
+		.Ok(val)
+	}
+
+	// --- Flow Collections (`[...]` and `{...}`) ---
+
+	fun SkipFlowWsAndComments(var self, minIndent: I64) -> Bool ! String {
+		for self.pos < self.src.Len() {
+			let b = self.src.ByteAt(self.pos)
+			if IsHorizWs(b) {
+				self.AdvanceByte()
+				continue
+			}
+			if b == b'#' {
+				for self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b'\n' {
+					self.AdvanceByte()
+				}
+				continue
+			}
+			if b == b'\n' {
+				self.AdvanceByte()
+				if IsDocMarkerAt(self.src, self.pos) {
+					return .Err(FormatLineErr(self.line, "unterminated flow collection before document marker"))
+				}
+				// Enforce YAML 1.2 s-flow-line-prefix: no tab inside parent block indentation when minIndent > 0
+				if minIndent > 0 {
+					var sp = 0
+					var p = self.pos
+					for p < self.src.Len() && self.src.ByteAt(p) == b' ' {
+						p += 1
+						sp += 1
+					}
+					if p < self.src.Len() && self.src.ByteAt(p) == b'\t' && sp < minIndent {
+						var q = p
+						for q < self.src.Len() && IsHorizWs(self.src.ByteAt(q)) {
+							q += 1
+						}
+						if q < self.src.Len() && self.src.ByteAt(q) != b'\n' && self.src.ByteAt(q) != b'#' {
+							return .Err(FormatLineErr(self.line, "tab character '\\t' cannot be used for indentation"))
+						}
+					}
+				}
+				continue
+			}
+			break
+		}
+		.Ok(true)
+	}
+}

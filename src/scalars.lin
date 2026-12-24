@@ -1,0 +1,277 @@
+def YamlParser {
+	fun ParseFlowPlainScalar(var self, minIndent: I64) -> String ! String {
+		var sb: ?StringBuilder = .None
+		var firstLine = true
+		var firstSeg = ""
+
+		for self.pos < self.src.Len() {
+			let segStart = self.pos
+			var prevWs = false
+			for self.pos < self.src.Len() {
+				let b = self.src.ByteAt(self.pos)
+				if b == b'\n' || IsFlowIndicator(b) { break }
+				if b == b'#' && prevWs { break }
+				if b == b':' && IsFlowPlainColonSep(self.src, self.pos + 1) { break }
+				prevWs = IsHorizWs(b)
+				self.AdvanceByte()
+			}
+			let seg = self.src.Slice(segStart, self.pos).TrimRight()
+			if firstLine {
+				if seg.Len() == 0 { return .Ok("") }
+				firstSeg = seg
+				firstLine = false
+			} else {
+				if let .Some(builder) = sb {
+					builder.Append(seg)
+				}
+			}
+
+			if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b'\n' { break }
+
+			// Look ahead across newline(s) to see if plain scalar continues on next line
+			var p = self.pos + 1
+			var curLine = self.line + 1
+			var emptyLines = 0
+			var canCont = false
+
+			for p < self.src.Len() {
+				if IsDocMarkerAt(self.src, p) {
+					return .Err(FormatLineErr(curLine, "unterminated flow collection before document marker"))
+				}
+				var sp = 0
+				for p < self.src.Len() && self.src.ByteAt(p) == b' ' {
+					p += 1
+					sp += 1
+				}
+				if p < self.src.Len() && self.src.ByteAt(p) == b'\t' && minIndent > 0 && sp < minIndent {
+					var q = p
+					for q < self.src.Len() && IsHorizWs(self.src.ByteAt(q)) {
+						q += 1
+					}
+					if q < self.src.Len() && self.src.ByteAt(q) != b'\n' && self.src.ByteAt(q) != b'#' {
+						return .Err(FormatLineErr(curLine, "tab character '\\t' cannot be used for indentation"))
+					}
+				}
+				for p < self.src.Len() && IsHorizWs(self.src.ByteAt(p)) {
+					p += 1
+				}
+				if p >= self.src.Len() { break }
+				let nb = self.src.ByteAt(p)
+				if nb == b'\n' {
+					emptyLines += 1
+					p += 1
+					curLine += 1
+					continue
+				}
+				if nb == b'#' || IsFlowIndicator(nb) || nb == b':' && IsFlowPlainColonSep(self.src, p + 1) {
+					break
+				}
+				canCont = true
+				break
+			}
+
+			if !canCont { break }
+			self.pos = p
+			self.line = curLine
+			self.col = 1
+			let builder = match sb {
+				.Some(b) => b
+				.None => {
+					let b = StringBuilder.New()
+					b.Append(firstSeg)
+					sb = .Some(b)
+					b
+				}
+			}
+			if emptyLines == 0 {
+				builder.AppendByte(b' ')
+			} else {
+				AppendNewlines(builder, emptyLines)
+			}
+		}
+
+		match sb {
+			.Some(builder) => .Ok(builder.Build())
+			.None => .Ok(firstSeg)
+		}
+	}
+
+	fun ParseFlowNodeWithFlag(var self, minIndent: I64, depth: I64) -> FlowNodeResult ! String {
+		if depth > MAX_NESTING_DEPTH {
+			return .Err(FormatLineErr(self.line, "maximum YAML nesting depth exceeded"))
+		}
+		_ = try self.SkipFlowWsAndComments(minIndent)
+		let nodeLine = self.line
+		let props = try self.ParseNodeProps(true)
+		_ = try self.StartAnchor(props.anchor, nodeLine)
+		_ = try self.SkipFlowWsAndComments(minIndent)
+
+		if self.pos >= self.src.Len() {
+			return .Err(FormatLineErr(nodeLine, "unexpected end of input inside flow collection"))
+		}
+
+		let b = self.src.ByteAt(self.pos)
+		var val = Value.Null
+		var isJsonLike = false
+
+		if b == b'*' {
+			if props.tag != "" {
+				return .Err(FormatLineErr(nodeLine, "alias node cannot have a tag"))
+			}
+			val = try self.ParseAlias(true)
+		} else if b == b'[' {
+			isJsonLike = true
+			val = try self.ParseFlowSeq(minIndent, depth + 1)
+			val = try ValidateCollectionTag(val, props.tag, nodeLine)
+		} else if b == b'{' {
+			isJsonLike = true
+			val = try self.ParseFlowMap(minIndent, depth + 1)
+			val = try ValidateCollectionTag(val, props.tag, nodeLine)
+		} else if b == b'"' {
+			isJsonLike = true
+			let s = try self.ParseDoubleQuoted(-1)
+			val = try ApplyScalarTag(s, false, props.tag, nodeLine)
+		} else if b == b'\'' {
+			isJsonLike = true
+			let s = try self.ParseSingleQuoted(-1)
+			val = try ApplyScalarTag(s, false, props.tag, nodeLine)
+		} else if b == b'|' || b == b'>' {
+			return .Err(FormatLineErr(nodeLine, "block scalars ('|' or '>') are not allowed inside flow collections"))
+		} else if b == b',' || b == b']' || b == b'}' || b == b':' && IsFlowPlainColonSep(self.src, self.pos + 1) {
+			val = try ApplyScalarTag("", true, props.tag, nodeLine)
+		} else {
+			if props.tag == "!!str" || props.tag == "!" || props.tag == "!<tag:yaml.org,2002:str>" {
+				isJsonLike = true
+			}
+			let raw = try self.ParseFlowPlainScalar(minIndent)
+			val = try ApplyScalarTag(raw, true, props.tag, nodeLine)
+		}
+
+		self.FinishAnchor(props.anchor, val)
+		.Ok(FlowNodeResult{ val: val; isJsonLike: isJsonLike })
+	}
+
+	fun ParseFlowSeq(var self, minIndent: I64, depth: I64) -> Value ! String {
+		if depth > MAX_NESTING_DEPTH {
+			return .Err(FormatLineErr(self.line, "maximum YAML nesting depth exceeded"))
+		}
+		let openLine = self.line
+		self.AdvanceByte() // '['
+		let items: List[Value] = []
+
+		_ = try self.SkipFlowWsAndComments(minIndent)
+		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b']' {
+			self.AdvanceByte()
+			return .Ok(.Seq(items))
+		}
+
+		for self.pos < self.src.Len() {
+			let elemLine = self.line
+			let firstRes = try self.ParseFlowNodeWithFlag(minIndent, depth + 1)
+			let firstVal = firstRes.val
+			let isJsonLike = firstRes.isJsonLike
+			_ = try self.SkipFlowWsAndComments(minIndent)
+
+			// Check for compact single-pair mapping inside flow sequence: `[a: 1, b: 2]`
+			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b':' && (isJsonLike || IsFlowPlainColonSep(self.src, self.pos + 1)) {
+				self.AdvanceByte() // ':'
+				let keyStr = try ScalarValueToKeyString(firstVal, elemLine)
+				_ = try self.SkipFlowWsAndComments(minIndent)
+				var pairVal = Value.Null
+				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b',' && self.src.ByteAt(self.pos) != b']' {
+					let pvRes = try self.ParseFlowNodeWithFlag(minIndent, depth + 1)
+					pairVal = pvRes.val
+				}
+				var singleMap: Map[String, Value] = [:]
+				singleMap.Set(keyStr, pairVal)
+				items.Push(.Map(singleMap))
+				_ = try self.SkipFlowWsAndComments(minIndent)
+			} else {
+				items.Push(firstVal)
+			}
+
+			if self.pos >= self.src.Len() { break }
+			let sep = self.src.ByteAt(self.pos)
+			if sep == b',' {
+				self.AdvanceByte()
+				_ = try self.SkipFlowWsAndComments(minIndent)
+				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b']' {
+					self.AdvanceByte()
+					return .Ok(.Seq(items))
+				}
+				continue
+			}
+			if sep == b']' {
+				self.AdvanceByte()
+				return .Ok(.Seq(items))
+			}
+			return .Err(FormatLineErr(self.line, "expected ',' or ']' in flow sequence"))
+		}
+
+		.Err(FormatLineErr(openLine, "unterminated flow sequence '['"))
+	}
+
+	fun ParseFlowMap(var self, minIndent: I64, depth: I64) -> Value ! String {
+		if depth > MAX_NESTING_DEPTH {
+			return .Err(FormatLineErr(self.line, "maximum YAML nesting depth exceeded"))
+		}
+		let openLine = self.line
+		self.AdvanceByte() // '{'
+		var explicit: Map[String, Value] = [:]
+		let mergeMaps: List[Map[String, Value]] = []
+
+		_ = try self.SkipFlowWsAndComments(minIndent)
+		if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'}' {
+			self.AdvanceByte()
+			return .Ok(.Map(explicit))
+		}
+
+		for self.pos < self.src.Len() {
+			let entryLine = self.line
+			let keyRes = try self.ParseFlowNodeWithFlag(minIndent, depth + 1)
+			let keyNode = keyRes.val
+			let isJsonLike = keyRes.isJsonLike
+			let keyStr = try ScalarValueToKeyString(keyNode, entryLine)
+			_ = try self.SkipFlowWsAndComments(minIndent)
+
+			var entryVal = Value.Null
+			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b':' {
+				if !isJsonLike && !IsFlowPlainColonSep(self.src, self.pos + 1) {
+					return .Err(FormatLineErr(self.line, "expected whitespace after ':' in unquoted flow mapping entry"))
+				}
+				self.AdvanceByte() // ':'
+				_ = try self.SkipFlowWsAndComments(minIndent)
+				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b',' && self.src.ByteAt(self.pos) != b'}' {
+					let pvRes = try self.ParseFlowNodeWithFlag(minIndent, depth + 1)
+					entryVal = pvRes.val
+				}
+				_ = try self.SkipFlowWsAndComments(minIndent)
+			}
+
+			if !isJsonLike && keyStr == "<<" {
+				_ = try self.ApplyMergeValue(entryVal, mergeMaps, entryLine)
+			} else {
+				explicit.Set(keyStr, entryVal)
+			}
+
+			if self.pos >= self.src.Len() { break }
+			let sep = self.src.ByteAt(self.pos)
+			if sep == b',' {
+				self.AdvanceByte()
+				_ = try self.SkipFlowWsAndComments(minIndent)
+				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'}' {
+					self.AdvanceByte()
+					return .Ok(self.FinalizeMergedMap(explicit, mergeMaps))
+				}
+				continue
+			}
+			if sep == b'}' {
+				self.AdvanceByte()
+				return .Ok(self.FinalizeMergedMap(explicit, mergeMaps))
+			}
+			return .Err(FormatLineErr(self.line, "expected ',' or '}' in flow mapping"))
+		}
+
+		.Err(FormatLineErr(openLine, "unterminated flow mapping '{'"))
+	}
+}
