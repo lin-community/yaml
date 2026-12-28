@@ -1,39 +1,39 @@
 // --- `std.json` & RFC 8259 JSON Bridge ---
 
-/// Converts a YAML `Value` into a `std.json.JsonValue` AST node.
+/// Converts a YAML `Value` into a `std.json.Value` AST node.
 /// (Finite `Value.Float` values map to `JsonValue.Float`; non-finite floats map to `JsonValue.Null`.)
-pub fun ToJsonValue(v: Value) -> json.JsonValue {
+pub fun ToJsonValue(v: Value) -> json.Value {
 	match v {
-		.Null => json.JsonValue.Null
-		.Bool(b) => json.JsonValue.Bool(b)
-		.Int(n) => json.JsonValue.Int(n)
+		.Null => json.Value.Null
+		.Bool(b) => json.Value.Bool(b)
+		.Int(n) => json.Value.Int(n)
 		.Float(f) => {
 			if f == f && f != 1.0 / 0.0 && f != -1.0 / 0.0 {
-				json.JsonValue.Float(f)
+				json.Value.Float(f)
 			} else {
-				json.JsonValue.Null
+				json.Value.Null
 			}
 		}
-		.Str(s) => json.JsonValue.Str(s)
+		.Str(s) => json.Value.Str(s)
 		.Seq(items) => {
-			let arr: List[json.JsonValue] = List[json.JsonValue].WithCapacity(items.Len())
+			let arr: List[json.Value] = List[json.Value].WithCapacity(items.Len())
 			for item in items {
 				arr.Push(ToJsonValue(item))
 			}
-			json.JsonValue.Arr(arr)
+			json.Value.Arr(arr)
 		}
 		.Map(m) => {
-			var entries: Map[String, json.JsonValue] = Map[String, json.JsonValue].WithCapacity(m.Len())
+			let entries: Map[String, json.Value] = Map[String, json.Value].WithCapacity(m.Len())
 			for k, cv in m {
 				entries.Set(k, ToJsonValue(cv))
 			}
-			json.JsonValue.Obj(entries)
+			json.Value.Obj(entries)
 		}
 	}
 }
 
-/// Converts a `std.json.JsonValue` AST node into a YAML `Value`.
-pub fun FromJsonValue(jv: json.JsonValue) -> Value {
+/// Converts a `std.json.Value` AST node into a YAML `Value`.
+pub fun FromJsonValue(jv: json.Value) -> Value {
 	match jv {
 		.Null => .Null
 		.Bool(b) => .Bool(b)
@@ -48,7 +48,7 @@ pub fun FromJsonValue(jv: json.JsonValue) -> Value {
 			.Seq(out)
 		}
 		.Obj(entries) => {
-			var out: Map[String, Value] = Map[String, Value].WithCapacity(entries.Len())
+			let out: Map[String, Value] = Map[String, Value].WithCapacity(entries.Len())
 			for k, val in entries {
 				out.Set(k, FromJsonValue(val))
 			}
@@ -57,13 +57,17 @@ pub fun FromJsonValue(jv: json.JsonValue) -> Value {
 	}
 }
 
-/// Serializes a YAML `Value` into a compact RFC 8259 JSON string (deterministic sorted object keys via `std.json.StringifyOptions{ sortKeys: true }`).
+/// Serializes a YAML `Value` into a compact RFC 8259 JSON string (deterministic sorted object keys via `std.json.StringifyConfig{ sortKeys: true }`).
 pub fun ToJson(v: Value) -> String {
-	ToJsonValue(v).StringifyWith(json.StringifyOptions{ sortKeys: true })
+	ToJsonValue(v).StringifyWith(json.StringifyConfig{ sortKeys: true })
 }
 
 fun JsonLineForOffset(src: String, offset: I64) -> I64 {
-	let limit = if offset < 0 || offset > src.Len() { src.Len() } else { offset }
+	let limit = if offset < 0 || offset > src.Len() {
+		src.Len()
+	} else {
+		offset
+	}
 	var line: I64 = 1
 	var i = 0
 	for i < limit {
@@ -77,7 +81,7 @@ fun JsonLineForOffset(src: String, offset: I64) -> I64 {
 
 /// Parses a strict RFC 8259 JSON string into a YAML `Value` AST.
 /// Duplicate object keys, trailing commas, unquoted keys, raw control characters, and trailing
-/// garbage are rejected via `std.json.JsonValue.Parse`, mapped to a structured `YamlError`.
+/// garbage are rejected via `std.json.Value.Parse`, mapped to a structured `YamlError`.
 pub fun FromJson(raw: String) -> Value ! YamlError {
 	if !raw.IsValidUtf8() {
 		return .Err(YamlError{
@@ -88,11 +92,16 @@ pub fun FromJson(raw: String) -> Value ! YamlError {
 		})
 	}
 	var start = 0
-	if raw.Len() >= UTF8_BOM_LEN && raw.ByteAt(0) == UTF8_BOM_0 && raw.ByteAt(1) == UTF8_BOM_1 && raw.ByteAt(2) == UTF8_BOM_2 {
+	if raw.Len() >= UTF8_BOM_LEN && raw.ByteAt(0) == UTF8_BOM_0 &&
+			raw.ByteAt(1) == UTF8_BOM_1 && raw.ByteAt(2) == UTF8_BOM_2 {
 		start = UTF8_BOM_LEN
 	}
-	let src = if start == 0 { raw } else { raw.Slice(start, raw.Len()) }
-	match json.JsonValue.Parse(src) {
+	let src = if start == 0 {
+		raw
+	} else {
+		raw.Slice(start, raw.Len())
+	}
+	match json.Value.Parse(src) {
 		.Ok(jv) => .Ok(FromJsonValue(jv))
 		.Err(je) => {
 			let line = JsonLineForOffset(src, je.offset)

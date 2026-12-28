@@ -272,8 +272,8 @@ fun TestKubernetesMultiDocumentStreamAndQueries(t: ^testing.Test) {
 	t.Equal(GetStringOr(deploy, "apiVersion", ""), "apps/v1")
 	t.Equal(GetStringOr(deploy, "kind", ""), "Deployment")
 	t.Equal(GetStringOr(deploy, "metadata.name", ""), "lin-gateway")
-	t.Equal(GetStringOr(deploy, "metadata.annotations.\"kubernetes.io/ingress.class\"", ""), "nginx")
-	t.Equal(GetStringOr(deploy, "metadata.annotations.\"prometheus.io/scrape\"", ""), "true")
+	t.Equal(GetStringOr(deploy, #"metadata.annotations."kubernetes.io/ingress.class""#, ""), "nginx")
+	t.Equal(GetStringOr(deploy, #"metadata.annotations."prometheus.io/scrape""#, ""), "true")
 	t.Equal(GetIntOr(deploy, "spec.replicas", 0), 3)
 
 	// Path queries across indentless sequences and compact sequence-of-maps
@@ -281,7 +281,10 @@ fun TestKubernetesMultiDocumentStreamAndQueries(t: ^testing.Test) {
 	t.Equal(deploy.GetStringOr("spec.template.spec.containers.0.image", ""), "ghcr.io/lin-community/gateway:0.1.0")
 	t.Equal(deploy.GetIntOr("spec.template.spec.containers.0.ports.0.containerPort", 0), 8080)
 	t.Equal(deploy.GetIntOr("spec.template.spec.containers.0.ports.1.containerPort", 0), 8443)
-	t.Equal(deploy.GetStringOr("spec.template.spec.containers.0.env.1.value", ""), "https://api.internal:9443/v1#health")
+	t.Equal(
+		deploy.GetStringOr("spec.template.spec.containers.0.env.1.value", ""),
+		"https://api.internal:9443/v1#health",
+	)
 	t.Equal(deploy.GetStringOr("spec.template.spec.containers.0.command.1", ""), "--config")
 	t.Equal(deploy.GetStringOr("spec.template.spec.restartPolicy", ""), "Always")
 
@@ -371,9 +374,16 @@ fun TestGitHubActionsWorkflowAndMultilinePlain(t: ^testing.Test) {
 	t.Equal(doc.GetStringOr("jobs.test.strategy.matrix.pair.1.0", ""), "macos")
 	t.Equal(doc.GetStringOr("jobs.test.strategy.matrix.pair.1.1", ""), "aarch64")
 
-	let expectedScript = "#!/usr/bin/env bash\nset -euo pipefail\n# Verify formatting and tests\nlin check\nlin test --no-cache -v\n"
+	let expectedScript = """
+		#!/usr/bin/env bash
+		set -euo pipefail
+		# Verify formatting and tests
+		lin check
+		lin test --no-cache -v
+
+		"""
 	t.Equal(doc.GetStringOr("jobs.test.steps.1.run", ""), expectedScript)
-	t.Equal(doc.GetStringOr("jobs.test.steps.2.run", ""), "echo \"Build succeeded\" for all targets!")
+	t.Equal(doc.GetStringOr("jobs.test.steps.2.run", ""), #"echo "Build succeeded" for all targets!"#)
 }
 
 @Test
@@ -421,15 +431,19 @@ fun TestAnchorsAliasesAndMergeKeys(t: ^testing.Test) {
 
 	t.Equal(doc.GetStringOr("services.flow_merged.image", ""), "postgres:16-alpine")
 	t.Equal(doc.GetIntOr("services.flow_merged.timeout", 0), 5)
-	t.Equal(doc.GetStringOr("services.literal_chevron.\"<<\"", ""), "not-a-merge")
+	t.Equal(doc.GetStringOr(#"services.literal_chevron."<<""#, ""), "not-a-merge")
 }
 
 @Test
 fun TestQuotedStringsEscapesAndBom(t: ^testing.Test) {
 	let bom = "﻿"
-	let src = bom + "single: 'it''s literal \\n \\t ''quoted'''\r\n" + "single_empty: ''\r\n" + "double: \"escapes \\n \\t \\\" \\\\ \\/ \\u0041 \\x42 \\U0001F680 \\uD83D\\uDE80\"\r\n" + "double_cont: \"hello \\\r\n    world\"\r\n" + "single_fold: 'first line  \n  second line\n\n  after blank'\n" + "'quoted: key': \"quoted: val\"\n"
+	let src = bom + "single: 'it''s literal \\n \\t ''quoted'''\r\n" + "single_empty: ''\r\n" +
+		"double: \"escapes \\n \\t \\\" \\\\ \\/ \\u0041 \\x42 \\U0001F680 \\uD83D\\uDE80\"\r\n" +
+		"double_cont: \"hello \\\r\n    world\"\r\n" +
+		"single_fold: 'first line  \n  second line\n\n  after blank'\n" +
+		#"'quoted: key': "quoted: val"\#n"#
 	let doc = MustParse(t, src)
-	t.Equal(doc.GetStringOr("single", ""), "it's literal \\n \\t 'quoted'")
+	t.Equal(doc.GetStringOr("single", ""), #"it's literal \n \t 'quoted'"#)
 	t.Equal(doc.GetStringOr("single_empty", "nonempty"), "")
 	t.Equal(doc.GetStringOr("double", ""), "escapes \n \t \" \\ / A B 🚀 🚀")
 	t.Equal(doc.GetStringOr("double_cont", ""), "hello world")
@@ -482,7 +496,15 @@ fun TestBlockScalarsChompingAndExplicitIndent(t: ^testing.Test) {
 	t.Equal(doc.GetStringOr("lit_strip", ""), "line 1\nline 2")
 	t.Equal(doc.GetStringOr("lit_keep", ""), "line 1\nline 2\n\n")
 	t.Equal(doc.GetStringOr("lit_indent2", ""), "  two leading spaces\nzero leading spaces\n")
-	t.Equal(doc.GetStringOr("fold_clip", ""), "paragraph one continues here\n\n  indented code 1\n  indented code 2\n\nparagraph two\n")
+	t.Equal(doc.GetStringOr("fold_clip", ""), """
+		paragraph one continues here
+
+		  indented code 1
+		  indented code 2
+
+		paragraph two
+
+		""")
 	t.Equal(doc.GetStringOr("fold_strip", ""), "folded without newline")
 	t.Equal(doc.GetStringOr("empty_clip", "x"), "")
 	t.Equal(doc.GetStringOr("empty_keep", ""), "\n\n")
@@ -551,7 +573,7 @@ fun TestJsonBridgeStdJsonAndStrictRfc8259(t: ^testing.Test) {
 		"""
 	let val = MustParse(t, yamlSrc)
 
-	// Bridge to std.json.JsonValue and back
+	// Bridge to std.json.Value and back
 	let jv = ToJsonValue(val)
 	match jv.Get("app") {
 		.Some(.Str(s)) => t.Equal(s, "lin-yaml")
@@ -568,7 +590,7 @@ fun TestJsonBridgeStdJsonAndStrictRfc8259(t: ^testing.Test) {
 
 	// ToJson & FromJson full round-trip (including Float!)
 	let jsonText = ToJson(val)
-	t.Assert(jsonText.Contains("\"pi\":3.14"), "expected numeric float 3.14 in ToJson output: " + jsonText)
+	t.Assert(jsonText.Contains(#""pi":3.14"#), "expected numeric float 3.14 in ToJson output: " + jsonText)
 	let fromJsonVal: Value = match FromJson(jsonText) {
 		.Ok(v) => v
 		.Err(e) => {
@@ -579,7 +601,7 @@ fun TestJsonBridgeStdJsonAndStrictRfc8259(t: ^testing.Test) {
 	t.Assert(fromJsonVal.Equals(val), "FromJson(ToJson(val)) must equal original Value including Float")
 
 	// Strict RFC 8259 rejections in FromJson
-	t.Assert(match FromJson("{\"a\": 1,}") {
+	t.Assert(match FromJson(#"{"a": 1,}"#) {
 		.Ok(_) => false
 		.Err(_) => true
 	})
@@ -587,11 +609,11 @@ fun TestJsonBridgeStdJsonAndStrictRfc8259(t: ^testing.Test) {
 		.Ok(_) => false
 		.Err(_) => true
 	})
-	t.Assert(match FromJson("{\"a\": 01}") {
+	t.Assert(match FromJson(#"{"a": 01}"#) {
 		.Ok(_) => false
 		.Err(_) => true
 	})
-	t.Assert(match FromJson("{\"a\": 1} trailing") {
+	t.Assert(match FromJson(#"{"a": 1} trailing"#) {
 		.Ok(_) => false
 		.Err(_) => true
 	})
@@ -639,7 +661,11 @@ fun TestFormatSerializerRoundTrip(t: ^testing.Test) {
 	let doc = MustParse(t, tricky)
 	let formatted = Format(doc)
 	let reparsed = MustParse(t, formatted)
-	t.Assert(reparsed.Equals(doc), "Parse(Format(doc)) must round-trip all scalar & collection edge cases identically;\nFormatted:\n" + formatted)
+	t.Assert(reparsed.Equals(doc), """
+		Parse(Format(doc)) must round-trip all scalar & collection edge cases identically;
+		Formatted:
+
+		""" + formatted)
 
 	// Multi-document FormatAll -> ParseAll round-trip
 	let extraSeq: List[Value] = [.Int(1), .Str("two"), .Null]
@@ -709,7 +735,7 @@ fun TestSecurityCyclicAliasBillionLaughsAndDepth(t: ^testing.Test) {
 
 @Test
 fun TestExplicitKeysAnchorsAndEdgeCaseRoundTrips(t: ^testing.Test) {
-	let src = """
+	let src = #"""
 		? explicit_alpha
 		: 100
 		? "explicit: beta"
@@ -730,13 +756,13 @@ fun TestExplicitKeysAnchorsAndEdgeCaseRoundTrips(t: ^testing.Test) {
 		zh_desc: 纯 Lin 实现的 YAML 1.2 解析器
 		dots_prefix: "... leading dots"
 		dashes_prefix: "--- leading dashes"
-		ctrl_chars: "null=\\0 esc=\\e crlf=\\r\\n"
+		ctrl_chars: "null=\0 esc=\e crlf=\r\n"
 		multiline_dq: "first
 		  second"
-		"""
+		"""#
 	let doc = MustParse(t, src)
 	t.Equal(doc.GetIntOr("explicit_alpha", 0), 100)
-	t.Equal(doc.GetBoolOr("\"explicit: beta\".nested", false), true)
+	t.Equal(doc.GetBoolOr(#""explicit: beta".nested"#, false), true)
 	t.Assert(match doc.GetPath("key_without_val") {
 		.Some(v) => v.IsNull()
 		.None => false
@@ -749,7 +775,10 @@ fun TestExplicitKeysAnchorsAndEdgeCaseRoundTrips(t: ^testing.Test) {
 
 	let formatted = doc.Format()
 	let reparsed = MustParse(t, formatted)
-	t.Assert(reparsed.Equals(doc), "round-trip failed for explicit keys / markers / control chars;\nFormatted:\n" + formatted)
+	t.Assert(
+		reparsed.Equals(doc),
+		"round-trip failed for explicit keys / markers / control chars;\nFormatted:\n" + formatted,
+	)
 
 	// Root scalar round-trip for strings starting with `...` and `---`
 	let rootDots = Value.Str("... end-like scalar")
@@ -802,7 +831,17 @@ fun TestCrlfInputMultiDocAnchorsBlockIndentAndCyclicAlias(t: ^testing.Test) {
 	t.Equal(ad.GetStringOr("service.name", ""), "api")
 
 	// 3. Block scalar explicit indentation indicator and keep/strip chomping
-	let blocks = "lit2: |2\n    indented\n  base\nstrip: |-\n  no-newline\nkeep: |+\n  a\n\n"
+	let blocks = """
+		lit2: |2
+		    indented
+		  base
+		strip: |-
+		  no-newline
+		keep: |+
+		  a
+
+
+		"""
 	let bd = MustParse(t, blocks)
 	t.Equal(bd.GetStringOr("lit2", ""), "  indented\nbase\n")
 	t.Equal(bd.GetStringOr("strip", ""), "no-newline")
@@ -820,11 +859,11 @@ fun TestCrlfInputMultiDocAnchorsBlockIndentAndCyclicAlias(t: ^testing.Test) {
 
 @Test
 fun TestFromJsonValueFloatBridgeRegression(t: ^testing.Test) {
-	let jv = match json.JsonValue.Parse("{\"pi\":3.25,\"nested\":[1.5,2],\"name\":\"lin\"}") {
+	let jv = match json.Value.Parse(#"{"pi":3.25,"nested":[1.5,2],"name":"lin"}"#) {
 		.Ok(v) => v
 		.Err(e) => {
 			t.Fail("unexpected std.json parse error: " + e.ToString())
-			json.JsonValue.Null
+			json.Value.Null
 		}
 	}
 	let yv = FromJsonValue(jv)
@@ -836,7 +875,7 @@ fun TestFromJsonValueFloatBridgeRegression(t: ^testing.Test) {
 
 	// std.json Value -> yaml.Value -> std.json Value round-trip preserves Float
 	let back = ToJsonValue(yv)
-	t.Equal(back.StringifyWith(json.StringifyOptions{ sortKeys: true }), "{\"name\":\"lin\",\"nested\":[1.5,2],\"pi\":3.25}")
+	t.Equal(back.StringifyWith(json.StringifyConfig{ sortKeys: true }), #"{"name":"lin","nested":[1.5,2],"pi":3.25}"#)
 }
 
 @Test
@@ -876,7 +915,7 @@ fun TestLargeMappingAndSequenceBuffers(t: ^testing.Test) {
 		sb.Append("\n")
 		i += 1
 	}
-	sb.Append("quoted: \"start \\t \"\n")
+	sb.Append(#"quoted: "start \t "\#n"#)
 	let src = sb.Build()
 
 	let doc = MustParse(t, src)
@@ -885,9 +924,15 @@ fun TestLargeMappingAndSequenceBuffers(t: ^testing.Test) {
 	t.Equal(doc.GetStringOr("items.0", ""), "item_0")
 	t.Equal(doc.GetStringOr("items.199", ""), "item_199")
 	let folded = doc.GetStringOr("multiline", "")
-	t.Assert(folded.Contains("paragraph line 0") && folded.Contains("paragraph line 59"), "large folded block scalar must contain all lines")
+	t.Assert(
+		folded.Contains("paragraph line 0") && folded.Contains("paragraph line 59"),
+		"large folded block scalar must contain all lines",
+	)
 	let literal = doc.GetStringOr("literal", "")
-	t.Assert(literal.Contains("literal line 0\n") && literal.Contains("literal line 59\n"), "large literal block scalar must contain all lines")
+	t.Assert(
+		literal.Contains("literal line 0\n") && literal.Contains("literal line 59\n"),
+		"large literal block scalar must contain all lines",
+	)
 	t.Equal(doc.GetStringOr("quoted", ""), "start \t ")
 
 	let formatted = Format(doc)
@@ -907,7 +952,7 @@ fun TestLargeFlowCollectionsAndJsonBridgeBuffers(t: ^testing.Test) {
 		if i % 3 == 0 {
 			flow.Append("\"q")
 			flow.AppendI64(i)
-			flow.Append("\\t\"")
+			flow.Append(#"\t""#)
 		} else if i % 3 == 1 {
 			flow.Append("{k")
 			flow.AppendI64(i)
@@ -999,20 +1044,20 @@ fun TestFromJsonPrettyPrintedRoundTrip(t: ^testing.Test) {
 
 @Test
 fun TestFromJsonStrictAdversarialRejections(t: ^testing.Test) {
-	ExpectFromJsonErrKind(t, "{\"a\":1,\"a\":2}", "duplicate key", "duplicate object keys")
+	ExpectFromJsonErrKind(t, #"{"a":1,"a":2}"#, "duplicate key", "duplicate object keys")
 	ExpectFromJsonErrKind(t, "[1,]", "unexpected token", "trailing comma in array")
-	ExpectFromJsonErrKind(t, "{\"a\":1,}", "unexpected token", "trailing comma in object")
+	ExpectFromJsonErrKind(t, #"{"a":1,}"#, "unexpected token", "trailing comma in object")
 	ExpectFromJsonErrKind(t, "{a:1}", "unexpected token", "unquoted object key")
-	ExpectFromJsonErrKind(t, "{\"a\":1} extra", "trailing characters", "trailing garbage")
+	ExpectFromJsonErrKind(t, #"{"a":1} extra"#, "trailing characters", "trailing garbage")
 
 	let ctrlSb = StringBuilder.New()
-	ctrlSb.Append("{\"a\":\"x")
+	ctrlSb.Append(#"{"a":"x"#)
 	ctrlSb.AppendByte(0x01 as U8)
 	ctrlSb.Append("\"}")
 	ExpectFromJsonErrKind(t, ctrlSb.Build(), "invalid string", "raw control character 0x01")
 
 	// Structured error carries accurate 1-based line for pretty input.
-	match FromJson("{\n  \"a\": [1,]\n}") {
+	match FromJson(#"{\#n  "a": [1,]\#n}"#) {
 		.Ok(_) => t.Fail("expected multi-line trailing comma rejection")
 		.Err(e) => {
 			t.Equal(e.line, 2)
@@ -1030,13 +1075,13 @@ fun TestFromJsonStrictAdversarialRejections(t: ^testing.Test) {
 
 @Test
 fun TestToJsonDeterministicMultiKeyOrder(t: ^testing.Test) {
-	var m: Map[String, Value] = [:]
+	let m: Map[String, Value] = [:]
 	m.Set("zeta", .Int(4))
 	m.Set("alpha", .Int(1))
 	m.Set("mu", .Int(3))
 	m.Set("beta", .Int(2))
 	let first = ToJson(.Map(m))
-	let expected = "{\"alpha\":1,\"beta\":2,\"mu\":3,\"zeta\":4}"
+	let expected = #"{"alpha":1,"beta":2,"mu":3,"zeta":4}"#
 	t.Equal(first, expected)
 	var i = 0
 	for i < 5 {
@@ -1044,13 +1089,13 @@ fun TestToJsonDeterministicMultiKeyOrder(t: ^testing.Test) {
 		i += 1
 	}
 
-	var nested: Map[String, Value] = [:]
+	let nested: Map[String, Value] = [:]
 	nested.Set("y", .Bool(true))
 	nested.Set("x", .Null)
-	var root: Map[String, Value] = [:]
+	let root: Map[String, Value] = [:]
 	root.Set("second", .Seq([.Int(3), .Int(2), .Int(1)]))
 	root.Set("first", .Map(nested))
-	t.Equal(ToJson(.Map(root)), "{\"first\":{\"x\":null,\"y\":true},\"second\":[3,2,1]}")
+	t.Equal(ToJson(.Map(root)), #"{"first":{"x":null,"y":true},"second":[3,2,1]}"#)
 }
 
 @Test
@@ -1082,7 +1127,7 @@ fun TestFromJsonEmptyInvalidUtf8AndBomBoundaries(t: ^testing.Test) {
 
 	// Invalid UTF-8 bytes are rejected before std.json parsing.
 	let badUtf8 = StringBuilder.New()
-	badUtf8.Append("{\"a\":\"")
+	badUtf8.Append(#"{"a":""#)
 	badUtf8.AppendByte(0xFF as U8)
 	badUtf8.Append("\"}")
 	match FromJson(badUtf8.Build()) {
@@ -1099,7 +1144,7 @@ fun TestFromJsonEmptyInvalidUtf8AndBomBoundaries(t: ^testing.Test) {
 	bomJson.AppendByte(0xEF as U8)
 	bomJson.AppendByte(0xBB as U8)
 	bomJson.AppendByte(0xBF as U8)
-	bomJson.Append("{\"ok\":true}")
+	bomJson.Append(#"{"ok":true}"#)
 	match FromJson(bomJson.Build()) {
 		.Ok(v) => t.Equal(v.GetBoolOr("ok", false), true)
 		.Err(e) => t.Fail("BOM-prefixed JSON must parse: " + e.ToString())

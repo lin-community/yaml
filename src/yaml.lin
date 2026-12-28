@@ -1,6 +1,5 @@
 //! Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, serializer, and std.json bridge.
 
-import core.math
 import std.json
 import std.strings
 
@@ -33,7 +32,8 @@ def YamlError {
 def YamlError: Eq {
 	/// Returns `true` when all fields of both errors match.
 	pub fun Eq(self, other: YamlError) -> Bool {
-		self.kind == other.kind && self.message == other.message && self.line == other.line && self.offset == other.offset
+		self.kind == other.kind && self.message == other.message && self.line == other.line &&
+			self.offset == other.offset
 	}
 }
 
@@ -59,7 +59,9 @@ const SPACE_CHUNK: String = "                "
 const NEWLINE_CHUNK: String = "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
 
 fun AppendSpaces(sb: StringBuilder, count: I64) {
-	if count <= 0 { return }
+	if count <= 0 {
+		return
+	}
 	let chunkLen = SPACE_CHUNK.Len()
 	let full = count / chunkLen
 	var i = 0
@@ -74,7 +76,9 @@ fun AppendSpaces(sb: StringBuilder, count: I64) {
 }
 
 fun AppendNewlines(sb: StringBuilder, count: I64) {
-	if count <= 0 { return }
+	if count <= 0 {
+		return
+	}
 	let chunkLen = NEWLINE_CHUNK.Len()
 	let full = count / chunkLen
 	var i = 0
@@ -118,9 +122,15 @@ fun IsAsciiDigit(b: U8) -> Bool {
 
 @NoGC
 fun HexVal(b: U8) -> I64 {
-	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
-	if b >= b'a' && b <= b'f' { return 10 + (b - b'a') as I64 }
-	if b >= b'A' && b <= b'F' { return 10 + (b - b'A') as I64 }
+	if b >= b'0' && b <= b'9' {
+		return (b - b'0') as I64
+	}
+	if b >= b'a' && b <= b'f' {
+		return 10 + (b - b'a') as I64
+	}
+	if b >= b'A' && b <= b'F' {
+		return 10 + (b - b'A') as I64
+	}
 	-1
 }
 
@@ -131,7 +141,9 @@ fun IsFlowIndicator(b: U8) -> Bool {
 
 @NoGC
 fun IsBlankOrEolAt(src: String, idx: I64) -> Bool {
-	if idx >= src.Len() { return true }
+	if idx >= src.Len() {
+		return true
+	}
 	let b = src.ByteAt(idx)
 	b == b' ' || b == b'\t' || b == b'\n'
 }
@@ -158,7 +170,9 @@ fun IsBlockPlainColonSep(src: String, nextIdx: I64) -> Bool {
 
 @NoGC
 fun IsFlowPlainColonSep(src: String, nextIdx: I64) -> Bool {
-	if IsBlankOrEolAt(src, nextIdx) { return true }
+	if IsBlankOrEolAt(src, nextIdx) {
+		return true
+	}
 	IsFlowIndicator(src.ByteAt(nextIdx))
 }
 
@@ -167,7 +181,7 @@ fun CloneValueCounted(v: Value, countBox: List[I64], lineNum: I64) -> Value ! Ya
 	if nextCount > MAX_ALIAS_EXPANSION_NODES {
 		return .Err(FormatLimitErr(lineNum, "alias expansion limit exceeded (potential YAML bomb)"))
 	}
-	var cb = countBox
+	let cb = countBox
 	cb.Set(0, nextCount)
 	match v {
 		.Null => .Ok(.Null)
@@ -184,7 +198,7 @@ fun CloneValueCounted(v: Value, countBox: List[I64], lineNum: I64) -> Value ! Ya
 			.Ok(.Seq(out))
 		}
 		.Map(m) => {
-			var out: Map[String, Value] = [:]
+			let out: Map[String, Value] = [:]
 			let ks = m.Keys()
 			for k in ks {
 				if let .Some(cv) = m.Get(k) {

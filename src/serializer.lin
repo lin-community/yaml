@@ -1,21 +1,33 @@
 // --- Clean Block YAML 1.2 Serializer (`Format` / `FormatAll`) ---
 
 fun SortedMapKeys(m: Map[String, Value]) -> List[String] {
-	var ks = m.Keys()
+	let ks = m.Keys()
 	ks.Sort()
 	ks
 }
 
 fun FormatYamlFloat(f: F64) -> String {
-	if f != f { return ".nan" }
+	if f != f {
+		return ".nan"
+	}
 	let posInf = 1.0 / 0.0
 	let negInf = -1.0 / 0.0
-	if f == posInf { return ".inf" }
-	if f == negInf { return "-.inf" }
+	if f == posInf {
+		return ".inf"
+	}
+	if f == negInf {
+		return "-.inf"
+	}
 	let raw = f.ToString()
-	if raw == "inf" || raw == "+inf" { return ".inf" }
-	if raw == "-inf" { return "-.inf" }
-	if raw == "nan" || raw == "+nan" || raw == "-nan" { return ".nan" }
+	if raw == "inf" || raw == "+inf" {
+		return ".inf"
+	}
+	if raw == "-inf" {
+		return "-.inf"
+	}
+	if raw == "nan" || raw == "+nan" || raw == "-nan" {
+		return ".nan"
+	}
 	if !raw.Contains(".") && !raw.Contains("e") && !raw.Contains("E") {
 		return raw + ".0"
 	}
@@ -23,32 +35,54 @@ fun FormatYamlFloat(f: F64) -> String {
 }
 
 fun IsYamlIndicatorStart(b: U8) -> Bool {
-	b == b'-' || b == b'?' || b == b':' || b == b',' || b == b'[' || b == b']' || b == b'{' || b == b'}' || b == b'#' || b == b'&' || b == b'*' || b == b'!' || b == b'|' || b == b'>' || b == b'\'' || b == b'"' || b == b'%' || b == b'@' || b == b'`'
+	b == b'-' || b == b'?' || b == b':' || b == b',' || b == b'[' || b == b']' || b == b'{' ||
+		b == b'}' || b == b'#' || b == b'&' || b == b'*' || b == b'!' || b == b'|' || b == b'>' ||
+		b == b'\'' || b == b'"' || b == b'%' || b == b'@' || b == b'`'
 }
 
 fun CanEmitPlainYamlScalar(s: String, isKey: Bool) -> Bool {
-	if s.Len() == 0 { return false }
-	if !s.IsValidUtf8() { return false }
-	if s.StartsWith("---") || s.StartsWith("...") { return false }
-	if isKey && s == "<<" { return false }
+	if s.Len() == 0 {
+		return false
+	}
+	if !s.IsValidUtf8() {
+		return false
+	}
+	if s.StartsWith("---") || s.StartsWith("...") {
+		return false
+	}
+	if isKey && s == "<<" {
+		return false
+	}
 
 	let first = s.ByteAt(0)
 	let last = s.ByteAt(s.Len() - 1)
 	if IsHorizWs(first) || IsHorizWs(last) || IsYamlIndicatorStart(first) {
 		return false
 	}
-	if last == b':' { return false }
+	if last == b':' {
+		return false
+	}
 
 	var i = 0
 	for i < s.Len() {
 		let b = s.ByteAt(i)
-		if b < 0x20 as U8 || b == 0x7F as U8 { return false }
-		if b == b':' {
-			if isKey { return false }
-			if i + 1 < s.Len() && IsHorizWs(s.ByteAt(i + 1)) { return false }
+		if b < 0x20 as U8 || b == 0x7F as U8 {
+			return false
 		}
-		if b == b'#' && i > 0 && IsHorizWs(s.ByteAt(i - 1)) { return false }
-		if isKey && IsFlowIndicator(b) { return false }
+		if b == b':' {
+			if isKey {
+				return false
+			}
+			if i + 1 < s.Len() && IsHorizWs(s.ByteAt(i + 1)) {
+				return false
+			}
+		}
+		if b == b'#' && i > 0 && IsHorizWs(s.ByteAt(i - 1)) {
+			return false
+		}
+		if isKey && IsFlowIndicator(b) {
+			return false
+		}
 		i += 1
 	}
 
@@ -59,11 +93,19 @@ fun CanEmitPlainYamlScalar(s: String, isKey: Bool) -> Bool {
 }
 
 fun CanEmitBlockLiteral(s: String) -> Bool {
-	if !s.Contains("\n") || !s.IsValidUtf8() { return false }
-	if s.Len() == 0 { return false }
+	if !s.Contains("\n") || !s.IsValidUtf8() {
+		return false
+	}
+	if s.Len() == 0 {
+		return false
+	}
 	let first = s.ByteAt(0)
-	if first == b' ' || first == b'\t' || first == b'\n' { return false }
-	if s.EndsWith("\n\n") { return false }
+	if first == b' ' || first == b'\t' || first == b'\n' {
+		return false
+	}
+	if s.EndsWith("\n\n") {
+		return false
+	}
 	var i = 0
 	for i < s.Len() {
 		let b = s.ByteAt(i)
@@ -71,7 +113,9 @@ fun CanEmitBlockLiteral(s: String) -> Bool {
 			i += 1
 			continue
 		}
-		if b < 0x20 as U8 || b == 0x7F as U8 { return false }
+		if b < 0x20 as U8 || b == 0x7F as U8 {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -108,13 +152,13 @@ fun EmitDoubleQuotedYaml(sb: StringBuilder, s: String) {
 			} else if b == 0x1B as U8 {
 				sb.Append("\\e")
 			} else if b == b'"' {
-				sb.Append("\\\"")
+				sb.Append(#"\""#)
 			} else if b == b'\\' {
-				sb.Append("\\\\")
+				sb.Append(#"\\"#)
 			} else {
 				let v = b as I64
 				sb.Append("\\x")
-				sb.AppendByte(hex.ByteAt(v >> 4 & 15))
+				sb.AppendByte(hex.ByteAt((v >> 4) & 15))
 				sb.AppendByte(hex.ByteAt(v & 15))
 			}
 			segStart = i + 1
@@ -290,7 +334,9 @@ pub fun Format(v: Value) -> String {
 
 /// Serializes a list of YAML `Value` documents into a multi-document stream separated by `---`.
 pub fun FormatAll(docs: List[Value]) -> String {
-	if docs.Len() == 0 { return "" }
+	if docs.Len() == 0 {
+		return ""
+	}
 	let sb = StringBuilder.WithCapacity(256)
 	var i = 0
 	for i < docs.Len() {

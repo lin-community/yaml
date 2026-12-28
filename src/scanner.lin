@@ -12,7 +12,9 @@ def YamlParser {
 				self.pos = p + 1
 				return .Ok(self.src.Slice(contentStart, p))
 			}
-			if fb == b'\\' || fb == b'\n' { break }
+			if fb == b'\\' || fb == b'\n' {
+				break
+			}
 			p += 1
 		}
 		self.AdvanceByte() // '"'
@@ -151,13 +153,14 @@ def YamlParser {
 					self.AdvanceByte()
 					let code = try self.ParseHexEscapeCode(4)
 					if code >= 0xD800 && code <= 0xDBFF {
-						if self.pos + 2 <= n && self.src.ByteAt(self.pos) == b'\\' && self.src.ByteAt(self.pos + 1) == b'u' {
+						if self.pos + 2 <= n && self.src.ByteAt(self.pos) == b'\\' &&
+								self.src.ByteAt(self.pos + 1) == b'u' {
 							self.AdvanceCount(2)
 							let low = try self.ParseHexEscapeCode(4)
 							if low < 0xDC00 || low > 0xDFFF {
 								return .Err(FormatLineErr(self.line, "invalid UTF-16 low surrogate in \\u escape"))
 							}
-							let combined = 0x10000 + (code - 0xD800 << 10) + (low - 0xDC00)
+							let combined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
 							match Char.FromCode(combined as U32) {
 								.Some(ch) => sb.AppendChar(ch)
 								.None => return .Err(FormatLineErr(self.line, "invalid Unicode surrogate pair"))
@@ -179,7 +182,10 @@ def YamlParser {
 						.None => return .Err(FormatLineErr(self.line, "invalid Unicode scalar in \\U escape"))
 					}
 				} else {
-					return .Err(FormatLineErr(self.line, "unknown escape sequence '\\" + self.src.Slice(self.pos, self.pos + 1) + "'"))
+					return .Err(FormatLineErr(
+						self.line,
+						"unknown escape sequence '\\" + self.src.Slice(self.pos, self.pos + 1) + "'",
+					))
 				}
 				segStart = self.pos
 				continue
@@ -242,10 +248,14 @@ def YamlParser {
 		for self.pos < n {
 			let lineStartPos = self.pos
 			let lineStartNum = self.line
-			if IsDocMarkerAt(self.src, self.pos) { break }
+			if IsDocMarkerAt(self.src, self.pos) {
+				break
+			}
 			var spaces = 0
 			for self.pos < n && self.src.ByteAt(self.pos) == b' ' {
-				if contentIndent >= 0 && spaces == contentIndent { break }
+				if contentIndent >= 0 && spaces == contentIndent {
+					break
+				}
 				self.AdvanceByte()
 				spaces += 1
 			}
@@ -279,7 +289,10 @@ def YamlParser {
 					break
 				}
 				if spaces < maxLeadingEmptySpaces {
-					return .Err(FormatLineErr(lineStartNum, "leading all-spaces line in block scalar has more spaces than first content line"))
+					return .Err(FormatLineErr(
+						lineStartNum,
+						"leading all-spaces line in block scalar has more spaces than first content line",
+					))
 				}
 				contentIndent = spaces
 			} else {

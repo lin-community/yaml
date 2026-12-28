@@ -17,7 +17,9 @@ def YamlParser {
 		if self.AtLineEndOrComment() {
 			_ = try self.ConsumeRestOfLine()
 			let nextLine = try self.PeekNextBlockLine()
-			if nextLine.isEof || nextLine.isDocMarker { return .Ok(.Null) }
+			if nextLine.isEof || nextLine.isDocMarker {
+				return .Ok(.Null)
+			}
 			self.AdvanceToLine(nextLine)
 			let val = try self.ParseBlockStartAtCurrentPos(nextLine.indent - 1, 0)
 			_ = try self.EnsureEndOfDocumentBody()
@@ -105,7 +107,9 @@ def YamlParser {
 }
 
 fun ValidateCollectionTag(v: Value, tag: String, lineNum: I64) -> Value ! YamlError {
-	if tag == "" || tag == "!" { return .Ok(v) }
+	if tag == "" || tag == "!" {
+		return .Ok(v)
+	}
 	if tag == "!!map" || tag == "!<tag:yaml.org,2002:map>" {
 		match v {
 			.Map(_) => return .Ok(v)
@@ -118,7 +122,11 @@ fun ValidateCollectionTag(v: Value, tag: String, lineNum: I64) -> Value ! YamlEr
 			_ => return .Err(FormatLineErr(lineNum, "expected sequence for !!seq tag"))
 		}
 	}
-	if tag == "!!str" || tag == "!<tag:yaml.org,2002:str>" || tag == "!!int" || tag == "!<tag:yaml.org,2002:int>" || tag == "!!float" || tag == "!<tag:yaml.org,2002:float>" || tag == "!!bool" || tag == "!<tag:yaml.org,2002:bool>" || tag == "!!null" || tag == "!<tag:yaml.org,2002:null>" {
+	if tag == "!!str" || tag == "!<tag:yaml.org,2002:str>" || tag == "!!int" ||
+			tag == "!<tag:yaml.org,2002:int>" || tag == "!!float" ||
+			tag == "!<tag:yaml.org,2002:float>" || tag == "!!bool" ||
+			tag == "!<tag:yaml.org,2002:bool>" || tag == "!!null" ||
+			tag == "!<tag:yaml.org,2002:null>" {
 		return .Err(FormatLineErr(lineNum, "scalar tag '" + tag + "' cannot be applied to a collection"))
 	}
 	.Ok(v)
@@ -209,7 +217,9 @@ pub fun Parse(src: String) -> Value ! YamlError {
 	let clean = try PreprocessYamlInput(src)
 	var parser = YamlParser.New(clean)
 	let docs = try parser.ParseStream(false)
-	if docs.Len() == 0 { return .Ok(.Null) }
+	if docs.Len() == 0 {
+		return .Ok(.Null)
+	}
 	.Ok(docs[0])
 }
 

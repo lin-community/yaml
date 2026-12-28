@@ -1,14 +1,20 @@
 // --- YAML 1.2 Core Schema Scalar Resolution ---
 
 fun TryParseYamlHexInt(digits: String) -> ?I64 {
-	if digits.Len() == 0 { return .None }
+	if digits.Len() == 0 {
+		return .None
+	}
 	let maxI64: I64 = 9223372036854775807
 	var acc: I64 = 0
 	var i = 0
 	for i < digits.Len() {
 		let d = HexVal(digits.ByteAt(i))
-		if d < 0 { return .None }
-		if acc > (maxI64 - d) / 16 { return .None }
+		if d < 0 {
+			return .None
+		}
+		if acc > (maxI64 - d) / 16 {
+			return .None
+		}
 		acc = acc * 16 + d
 		i += 1
 	}
@@ -16,15 +22,21 @@ fun TryParseYamlHexInt(digits: String) -> ?I64 {
 }
 
 fun TryParseYamlOctInt(digits: String) -> ?I64 {
-	if digits.Len() == 0 { return .None }
+	if digits.Len() == 0 {
+		return .None
+	}
 	let maxI64: I64 = 9223372036854775807
 	var acc: I64 = 0
 	var i = 0
 	for i < digits.Len() {
 		let b = digits.ByteAt(i)
-		if b < b'0' || b > b'7' { return .None }
+		if b < b'0' || b > b'7' {
+			return .None
+		}
 		let d = (b - b'0') as I64
-		if acc > (maxI64 - d) / 8 { return .None }
+		if acc > (maxI64 - d) / 8 {
+			return .None
+		}
 		acc = acc * 8 + d
 		i += 1
 	}
@@ -32,31 +44,43 @@ fun TryParseYamlOctInt(digits: String) -> ?I64 {
 }
 
 fun TryParseYamlDecInt(tok: String) -> ?I64 {
-	if tok.Len() == 0 { return .None }
+	if tok.Len() == 0 {
+		return .None
+	}
 	var i = 0
 	let b0 = tok.ByteAt(0)
 	if b0 == b'+' || b0 == b'-' {
 		i = 1
 	}
-	if i >= tok.Len() { return .None }
+	if i >= tok.Len() {
+		return .None
+	}
 	var j = i
 	for j < tok.Len() {
-		if !IsAsciiDigit(tok.ByteAt(j)) { return .None }
+		if !IsAsciiDigit(tok.ByteAt(j)) {
+			return .None
+		}
 		j += 1
 	}
-	if tok == "-0" || tok == "+0" { return .Some(0) }
+	if tok == "-0" || tok == "+0" {
+		return .Some(0)
+	}
 	I64.Parse(tok)
 }
 
 fun TryParseYamlFloat(tok: String) -> ?F64 {
-	if tok.Len() == 0 { return .None }
+	if tok.Len() == 0 {
+		return .None
+	}
 	if tok == ".inf" || tok == ".Inf" || tok == ".INF" || tok == "+.inf" || tok == "+.Inf" || tok == "+.INF" {
 		return .Some(1.0 / 0.0)
 	}
 	if tok == "-.inf" || tok == "-.Inf" || tok == "-.INF" {
 		return .Some(-1.0 / 0.0)
 	}
-	if tok == ".nan" || tok == ".NaN" || tok == ".NAN" { return .Some(0.0 / 0.0) }
+	if tok == ".nan" || tok == ".NaN" || tok == ".NAN" {
+		return .Some(0.0 / 0.0)
+	}
 
 	// YAML 1.2 Core Schema floats require a '.' or exponent marker (plain integers resolve as Int first).
 	var hasFloatMarker = false
@@ -69,7 +93,9 @@ fun TryParseYamlFloat(tok: String) -> ?F64 {
 		}
 		i += 1
 	}
-	if !hasFloatMarker { return .None }
+	if !hasFloatMarker {
+		return .None
+	}
 	// Delegate to core.math.ParseF64 (strict, no trimming, correctly rounded) so JSON and YAML floats agree bit-for-bit.
 	math.ParseF64(tok.Bytes())
 }
@@ -79,8 +105,12 @@ pub fun ResolvePlainScalar(tok: String) -> Value {
 	if tok.Len() == 0 || tok == "~" || tok == "null" || tok == "Null" || tok == "NULL" {
 		return .Null
 	}
-	if tok == "true" || tok == "True" || tok == "TRUE" { return .Bool(true) }
-	if tok == "false" || tok == "False" || tok == "FALSE" { return .Bool(false) }
+	if tok == "true" || tok == "True" || tok == "TRUE" {
+		return .Bool(true)
+	}
+	if tok == "false" || tok == "False" || tok == "FALSE" {
+		return .Bool(false)
+	}
 	if tok.StartsWith("0x") && tok.Len() > 2 {
 		var allHex = true
 		var i = 2
@@ -125,7 +155,9 @@ pub fun ResolvePlainScalar(tok: String) -> Value {
 
 fun ApplyScalarTag(raw: String, isPlain: Bool, tag: String, lineNum: I64) -> Value ! YamlError {
 	if tag == "" {
-		if isPlain { return .Ok(ResolvePlainScalar(raw)) }
+		if isPlain {
+			return .Ok(ResolvePlainScalar(raw))
+		}
 		return .Ok(.Str(raw))
 	}
 	if tag == "!" || tag == "!!str" || tag == "!<tag:yaml.org,2002:str>" {
@@ -138,7 +170,9 @@ fun ApplyScalarTag(raw: String, isPlain: Bool, tag: String, lineNum: I64) -> Val
 		return .Err(FormatLineErr(lineNum, "invalid scalar '" + raw + "' for !!null tag"))
 	}
 	if tag == "!!bool" || tag == "!<tag:yaml.org,2002:bool>" {
-		if raw == "true" || raw == "True" || raw == "TRUE" { return .Ok(.Bool(true)) }
+		if raw == "true" || raw == "True" || raw == "TRUE" {
+			return .Ok(.Bool(true))
+		}
 		if raw == "false" || raw == "False" || raw == "FALSE" {
 			return .Ok(.Bool(false))
 		}
@@ -173,7 +207,9 @@ fun ApplyScalarTag(raw: String, isPlain: Bool, tag: String, lineNum: I64) -> Val
 		return .Err(FormatLineErr(lineNum, "collection tag '" + tag + "' cannot be applied to a scalar"))
 	}
 	// Custom/local application tags (e.g. !Ref, !Sub) preserve underlying scalar resolution.
-	if isPlain { return .Ok(ResolvePlainScalar(raw)) }
+	if isPlain {
+		return .Ok(ResolvePlainScalar(raw))
+	}
 	.Ok(.Str(raw))
 }
 
@@ -200,7 +236,8 @@ fun PreprocessYamlInput(raw: String) -> String ! YamlError {
 		})
 	}
 	var start = 0
-	if raw.Len() >= UTF8_BOM_LEN && raw.ByteAt(0) == UTF8_BOM_0 && raw.ByteAt(1) == UTF8_BOM_1 && raw.ByteAt(2) == UTF8_BOM_2 {
+	if raw.Len() >= UTF8_BOM_LEN && raw.ByteAt(0) == UTF8_BOM_0 &&
+			raw.ByteAt(1) == UTF8_BOM_1 && raw.ByteAt(2) == UTF8_BOM_2 {
 		start = UTF8_BOM_LEN
 	}
 	var hasCr = false
@@ -213,7 +250,9 @@ fun PreprocessYamlInput(raw: String) -> String ! YamlError {
 		i += 1
 	}
 	if !hasCr {
-		if start == 0 { return .Ok(raw) }
+		if start == 0 {
+			return .Ok(raw)
+		}
 		return .Ok(raw.Slice(start, raw.Len()))
 	}
 	let sb = StringBuilder.New()

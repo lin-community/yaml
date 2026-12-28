@@ -9,15 +9,23 @@ def YamlParser {
 			var prevWs = false
 			for self.pos < self.src.Len() {
 				let b = self.src.ByteAt(self.pos)
-				if b == b'\n' || IsFlowIndicator(b) { break }
-				if b == b'#' && prevWs { break }
-				if b == b':' && IsFlowPlainColonSep(self.src, self.pos + 1) { break }
+				if b == b'\n' || IsFlowIndicator(b) {
+					break
+				}
+				if b == b'#' && prevWs {
+					break
+				}
+				if b == b':' && IsFlowPlainColonSep(self.src, self.pos + 1) {
+					break
+				}
 				prevWs = IsHorizWs(b)
 				self.AdvanceByte()
 			}
 			let seg = self.src.Slice(segStart, self.pos).TrimRight()
 			if firstLine {
-				if seg.Len() == 0 { return .Ok("") }
+				if seg.Len() == 0 {
+					return .Ok("")
+				}
 				firstSeg = seg
 				firstLine = false
 			} else {
@@ -26,7 +34,9 @@ def YamlParser {
 				}
 			}
 
-			if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b'\n' { break }
+			if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b'\n' {
+				break
+			}
 
 			// Look ahead across newline(s) to see if plain scalar continues on next line
 			var p = self.pos + 1
@@ -55,7 +65,9 @@ def YamlParser {
 				for p < self.src.Len() && IsHorizWs(self.src.ByteAt(p)) {
 					p += 1
 				}
-				if p >= self.src.Len() { break }
+				if p >= self.src.Len() {
+					break
+				}
 				let nb = self.src.ByteAt(p)
 				if nb == b'\n' {
 					emptyLines += 1
@@ -63,14 +75,16 @@ def YamlParser {
 					curLine += 1
 					continue
 				}
-				if nb == b'#' || IsFlowIndicator(nb) || nb == b':' && IsFlowPlainColonSep(self.src, p + 1) {
+				if nb == b'#' || IsFlowIndicator(nb) || (nb == b':' && IsFlowPlainColonSep(self.src, p + 1)) {
 					break
 				}
 				canCont = true
 				break
 			}
 
-			if !canCont { break }
+			if !canCont {
+				break
+			}
 			self.pos = p
 			self.line = curLine
 			self.col = 1
@@ -137,7 +151,7 @@ def YamlParser {
 			val = try ApplyScalarTag(s, false, props.tag, nodeLine)
 		} else if b == b'|' || b == b'>' {
 			return .Err(FormatLineErr(nodeLine, "block scalars ('|' or '>') are not allowed inside flow collections"))
-		} else if b == b',' || b == b']' || b == b'}' || b == b':' && IsFlowPlainColonSep(self.src, self.pos + 1) {
+		} else if b == b',' || b == b']' || b == b'}' || (b == b':' && IsFlowPlainColonSep(self.src, self.pos + 1)) {
 			val = try ApplyScalarTag("", true, props.tag, nodeLine)
 		} else {
 			if props.tag == "!!str" || props.tag == "!" || props.tag == "!<tag:yaml.org,2002:str>" {
@@ -173,16 +187,18 @@ def YamlParser {
 			_ = try self.SkipFlowWsAndComments(minIndent)
 
 			// Check for compact single-pair mapping inside flow sequence: `[a: 1, b: 2]`
-			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b':' && (isJsonLike || IsFlowPlainColonSep(self.src, self.pos + 1)) {
+			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b':' &&
+					(isJsonLike || IsFlowPlainColonSep(self.src, self.pos + 1)) {
 				self.AdvanceByte() // ':'
 				let keyStr = try ScalarValueToKeyString(firstVal, elemLine)
 				_ = try self.SkipFlowWsAndComments(minIndent)
 				var pairVal = Value.Null
-				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b',' && self.src.ByteAt(self.pos) != b']' {
+				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b',' &&
+						self.src.ByteAt(self.pos) != b']' {
 					let pvRes = try self.ParseFlowNodeWithFlag(minIndent, depth + 1)
 					pairVal = pvRes.val
 				}
-				var singleMap: Map[String, Value] = [:]
+				let singleMap: Map[String, Value] = [:]
 				singleMap.Set(keyStr, pairVal)
 				items.Push(.Map(singleMap))
 				_ = try self.SkipFlowWsAndComments(minIndent)
@@ -190,7 +206,9 @@ def YamlParser {
 				items.Push(firstVal)
 			}
 
-			if self.pos >= self.src.Len() { break }
+			if self.pos >= self.src.Len() {
+				break
+			}
 			let sep = self.src.ByteAt(self.pos)
 			if sep == b',' {
 				self.AdvanceByte()
@@ -217,7 +235,7 @@ def YamlParser {
 		}
 		let openLine = self.line
 		self.AdvanceByte() // '{'
-		var explicit: Map[String, Value] = [:]
+		let explicit: Map[String, Value] = [:]
 		let mergeMaps: List[Map[String, Value]] = []
 
 		_ = try self.SkipFlowWsAndComments(minIndent)
@@ -241,7 +259,8 @@ def YamlParser {
 				}
 				self.AdvanceByte() // ':'
 				_ = try self.SkipFlowWsAndComments(minIndent)
-				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b',' && self.src.ByteAt(self.pos) != b'}' {
+				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b',' &&
+						self.src.ByteAt(self.pos) != b'}' {
 					let pvRes = try self.ParseFlowNodeWithFlag(minIndent, depth + 1)
 					entryVal = pvRes.val
 				}
@@ -254,7 +273,9 @@ def YamlParser {
 				explicit.Set(keyStr, entryVal)
 			}
 
-			if self.pos >= self.src.Len() { break }
+			if self.pos >= self.src.Len() {
+				break
+			}
 			let sep = self.src.ByteAt(self.pos)
 			if sep == b',' {
 				self.AdvanceByte()

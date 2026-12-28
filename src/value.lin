@@ -2,14 +2,18 @@
 
 fun ParseYamlPathSegments(dottedPath: String) -> ?List[String] {
 	let segs: List[String] = []
-	if dottedPath.Len() == 0 { return .Some(segs) }
+	if dottedPath.Len() == 0 {
+		return .Some(segs)
+	}
 	let n = dottedPath.Len()
 	var pos = 0
 	for pos < n {
 		for pos < n && IsHorizWs(dottedPath.ByteAt(pos)) {
 			pos += 1
 		}
-		if pos >= n { return .None }
+		if pos >= n {
+			return .None
+		}
 		let b = dottedPath.ByteAt(pos)
 		if b == b'"' {
 			var qp = YamlParser.New(dottedPath.Slice(pos, n))
@@ -35,27 +39,39 @@ fun ParseYamlPathSegments(dottedPath: String) -> ?List[String] {
 				pos += 1
 			}
 			let raw = dottedPath.Slice(start, pos).TrimRight()
-			if raw.Len() == 0 { return .None }
+			if raw.Len() == 0 {
+				return .None
+			}
 			segs.Push(raw)
 		}
 		for pos < n && IsHorizWs(dottedPath.ByteAt(pos)) {
 			pos += 1
 		}
 		if pos < n {
-			if dottedPath.ByteAt(pos) != b'.' { return .None }
+			if dottedPath.ByteAt(pos) != b'.' {
+				return .None
+			}
 			pos += 1
-			if pos >= n { return .None }
+			if pos >= n {
+				return .None
+			}
 		}
 	}
 	.Some(segs)
 }
 
 fun ParseSeqIndex(seg: String) -> ?I64 {
-	if seg.Len() == 0 { return .None }
-	if seg.Len() > 1 && seg.ByteAt(0) == b'0' { return .None }
+	if seg.Len() == 0 {
+		return .None
+	}
+	if seg.Len() > 1 && seg.ByteAt(0) == b'0' {
+		return .None
+	}
 	var i = 0
 	for i < seg.Len() {
-		if !IsAsciiDigit(seg.ByteAt(i)) { return .None }
+		if !IsAsciiDigit(seg.ByteAt(i)) {
+			return .None
+		}
 		i += 1
 	}
 	I64.Parse(seg)
@@ -109,7 +125,9 @@ def Value {
 			.Float(a) => {
 				match other {
 					.Float(b) => {
-						if a != a && b != b { return true }
+						if a != a && b != b {
+							return true
+						}
 						a == b
 					}
 					_ => false
@@ -124,10 +142,14 @@ def Value {
 			.Seq(a) => {
 				match other {
 					.Seq(b) => {
-						if a.Len() != b.Len() { return false }
+						if a.Len() != b.Len() {
+							return false
+						}
 						var i = 0
 						for i < a.Len() {
-							if !a[i].Equals(b[i]) { return false }
+							if !a[i].Equals(b[i]) {
+								return false
+							}
 							i += 1
 						}
 						true
@@ -138,7 +160,9 @@ def Value {
 			.Map(a) => {
 				match other {
 					.Map(b) => {
-						if a.Len() != b.Len() { return false }
+						if a.Len() != b.Len() {
+							return false
+						}
 						let ks = a.Keys()
 						for k in ks {
 							match a.Get(k) {
@@ -147,7 +171,9 @@ def Value {
 									match b.Get(k) {
 										.None => return false
 										.Some(bv) => {
-											if !av.Equals(bv) { return false }
+											if !av.Equals(bv) {
+												return false
+											}
 										}
 									}
 								}
@@ -175,7 +201,9 @@ def Value {
 	pub fun At(self, index: I64) -> ?Value {
 		match self {
 			.Seq(items) => {
-				if index < 0 || index >= items.Len() { return .None }
+				if index < 0 || index >= items.Len() {
+					return .None
+				}
 				.Some(items[index])
 			}
 			_ => .None
@@ -194,7 +222,9 @@ def Value {
 	/// Looks up a nested value by dotted path (supports quoted key segments and numeric sequence indices such as `spec.containers.0.name`).
 
 	pub fun GetPath(self, dottedPath: String) -> ?Value {
-		if dottedPath == "" { return self.Get("") }
+		if dottedPath == "" {
+			return self.Get("")
+		}
 		let segs = match ParseYamlPathSegments(dottedPath) {
 			.Some(s) => s
 			.None => return .None
@@ -213,7 +243,9 @@ def Value {
 				.Seq(items) => {
 					match ParseSeqIndex(seg) {
 						.Some(idx) => {
-							if idx < 0 || idx >= items.Len() { return .None }
+							if idx < 0 || idx >= items.Len() {
+								return .None
+							}
 							cur = items[idx]
 						}
 						.None => return .None
@@ -414,9 +446,9 @@ def Value {
 		}
 	}
 
-	/// Converts this `Value` into a `std.json.JsonValue` tree.
+	/// Converts this `Value` into a `std.json.Value` tree.
 
-	pub fun ToJsonValue(self) -> json.JsonValue {
+	pub fun ToJsonValue(self) -> json.Value {
 		ToJsonValue(self)
 	}
 

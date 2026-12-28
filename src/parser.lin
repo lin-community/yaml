@@ -100,18 +100,22 @@ def YamlParser {
 	}
 
 	fun AtLineEndOrComment(self) -> Bool {
-		if self.pos >= self.src.Len() { return true }
+		if self.pos >= self.src.Len() {
+			return true
+		}
 		let b = self.src.ByteAt(self.pos)
 		b == b'\n' || b == b'#'
 	}
 
 	fun ConsumeRestOfLine(var self) -> Bool ! YamlError {
-		var hadWs = self.col == 0 || self.pos > 0 && IsHorizWs(self.src.ByteAt(self.pos - 1))
+		var hadWs = self.col == 0 || (self.pos > 0 && IsHorizWs(self.src.ByteAt(self.pos - 1)))
 		for self.pos < self.src.Len() && IsHorizWs(self.src.ByteAt(self.pos)) {
 			hadWs = true
 			self.AdvanceByte()
 		}
-		if self.pos >= self.src.Len() { return .Ok(true) }
+		if self.pos >= self.src.Len() {
+			return .Ok(true)
+		}
 		let b = self.src.ByteAt(self.pos)
 		if b == b'#' {
 			if !hadWs {
@@ -121,7 +125,9 @@ def YamlParser {
 				self.AdvanceByte()
 			}
 		}
-		if self.pos >= self.src.Len() { return .Ok(true) }
+		if self.pos >= self.src.Len() {
+			return .Ok(true)
+		}
 		if self.src.ByteAt(self.pos) == b'\n' {
 			self.AdvanceByte()
 			return .Ok(true)
@@ -148,7 +154,9 @@ def YamlParser {
 				p += 1
 				spaces += 1
 			}
-			if p >= n { break }
+			if p >= n {
+				break
+			}
 			let b = self.src.ByteAt(p)
 			if b == b'\n' {
 				p += 1
@@ -170,7 +178,9 @@ def YamlParser {
 				for q < n && IsHorizWs(self.src.ByteAt(q)) {
 					q += 1
 				}
-				if q >= n { break }
+				if q >= n {
+					break
+				}
 				let qb = self.src.ByteAt(q)
 				if qb == b'\n' {
 					p = q + 1
@@ -214,22 +224,30 @@ def YamlParser {
 	}
 
 	fun IsBlockSeqIndicatorAt(self, idx: I64) -> Bool {
-		if idx >= self.src.Len() || self.src.ByteAt(idx) != b'-' { return false }
+		if idx >= self.src.Len() || self.src.ByteAt(idx) != b'-' {
+			return false
+		}
 		IsBlankOrEolAt(self.src, idx + 1)
 	}
 
 	fun IsExplicitKeyIndicatorAt(self, idx: I64) -> Bool {
-		if idx >= self.src.Len() || self.src.ByteAt(idx) != b'?' { return false }
+		if idx >= self.src.Len() || self.src.ByteAt(idx) != b'?' {
+			return false
+		}
 		IsBlankOrEolAt(self.src, idx + 1)
 	}
 
 	fun IsExplicitValIndicatorAt(self, idx: I64) -> Bool {
-		if idx >= self.src.Len() || self.src.ByteAt(idx) != b':' { return false }
+		if idx >= self.src.Len() || self.src.ByteAt(idx) != b':' {
+			return false
+		}
 		IsBlankOrEolAt(self.src, idx + 1)
 	}
 
 	fun StartAnchor(var self, name: String, lineNum: I64) -> Bool ! YamlError {
-		if name == "" { return .Ok(true) }
+		if name == "" {
+			return .Ok(true)
+		}
 		if self.activeAnchors.Has(name) {
 			return .Err(FormatLineErr(lineNum, "cyclic nested anchor '&" + name + "'"))
 		}
@@ -257,7 +275,9 @@ def YamlParser {
 				let start = self.pos
 				for self.pos < self.src.Len() {
 					let cb = self.src.ByteAt(self.pos)
-					if IsHorizWs(cb) || cb == b'\n' || IsFlowIndicator(cb) { break }
+					if IsHorizWs(cb) || cb == b'\n' || IsFlowIndicator(cb) {
+						break
+					}
 					self.AdvanceByte()
 				}
 				if self.pos == start {
@@ -277,7 +297,8 @@ def YamlParser {
 				self.AdvanceByte() // '!'
 				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'<' {
 					self.AdvanceByte()
-					for self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b'>' && self.src.ByteAt(self.pos) != b'\n' {
+					for self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b'>' &&
+							self.src.ByteAt(self.pos) != b'\n' {
 						self.AdvanceByte()
 					}
 					if self.pos >= self.src.Len() || self.src.ByteAt(self.pos) != b'>' {
@@ -287,7 +308,9 @@ def YamlParser {
 				} else {
 					for self.pos < self.src.Len() {
 						let cb = self.src.ByteAt(self.pos)
-						if IsHorizWs(cb) || cb == b'\n' || IsFlowIndicator(cb) { break }
+						if IsHorizWs(cb) || cb == b'\n' || IsFlowIndicator(cb) {
+							break
+						}
 						self.AdvanceByte()
 					}
 				}
@@ -306,10 +329,18 @@ def YamlParser {
 		let start = self.pos
 		for self.pos < self.src.Len() {
 			let b = self.src.ByteAt(self.pos)
-			if IsHorizWs(b) || b == b'\n' || IsFlowIndicator(b) { break }
+			if IsHorizWs(b) || b == b'\n' || IsFlowIndicator(b) {
+				break
+			}
 			if b == b':' {
-				let okSep = if inFlow { IsFlowPlainColonSep(self.src, self.pos + 1) } else { IsBlockPlainColonSep(self.src, self.pos + 1) }
-				if okSep { break }
+				let okSep = if inFlow {
+					IsFlowPlainColonSep(self.src, self.pos + 1)
+				} else {
+					IsBlockPlainColonSep(self.src, self.pos + 1)
+				}
+				if okSep {
+					break
+				}
 			}
 			self.AdvanceByte()
 		}
@@ -339,7 +370,7 @@ def YamlParser {
 			if hv < 0 {
 				return .Err(FormatLineErr(self.line, "invalid hex digit in string escape sequence"))
 			}
-			code = code << 4 | hv
+			code = (code << 4) | hv
 			i += 1
 		}
 		self.AdvanceCount(digits)
@@ -359,7 +390,9 @@ def YamlParser {
 				self.AdvanceByte()
 				spaces += 1
 			}
-			if self.pos >= self.src.Len() { break }
+			if self.pos >= self.src.Len() {
+				break
+			}
 			let b = self.src.ByteAt(self.pos)
 			if b == b'\t' && minIndent >= 0 && spaces <= minIndent {
 				// Check if rest of line is blank; otherwise tab used inside required block indent prefix.
@@ -399,13 +432,17 @@ def YamlParser {
 		for p < n {
 			let b = self.src.ByteAt(p)
 			if b == b'\'' {
-				if p + 1 < n && self.src.ByteAt(p + 1) == b'\'' { break }
+				if p + 1 < n && self.src.ByteAt(p + 1) == b'\'' {
+					break
+				}
 				let contentStart = self.pos + 1
 				self.col += p + 1 - self.pos
 				self.pos = p + 1
 				return .Ok(self.src.Slice(contentStart, p))
 			}
-			if b == b'\n' { break }
+			if b == b'\n' {
+				break
+			}
 			p += 1
 		}
 		self.AdvanceByte() // '\''
