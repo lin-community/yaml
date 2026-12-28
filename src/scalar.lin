@@ -1,5 +1,6 @@
 // --- YAML 1.2 Core Schema Scalar Resolution ---
 
+@NoGC
 fun TryParseYamlHexInt(digits: String) -> ?I64 {
 	if digits.Len() == 0 {
 		return .None
@@ -21,6 +22,7 @@ fun TryParseYamlHexInt(digits: String) -> ?I64 {
 	.Some(acc)
 }
 
+@NoGC
 fun TryParseYamlOctInt(digits: String) -> ?I64 {
 	if digits.Len() == 0 {
 		return .None
@@ -241,23 +243,29 @@ fun PreprocessYamlInput(raw: String) -> String ! YamlError {
 		start = UTF8_BOM_LEN
 	}
 	var hasCr = false
-	var i = start
-	for i < raw.Len() {
-		if raw.ByteAt(i) == b'\r' {
-			hasCr = true
-			break
+	let rn = raw.Len()
+	fixed (raw) {
+		unsafe {
+			let rp = raw.AsPtr()
+			var i = start
+			for i < rn {
+				if *(rp + i) == b'\r' {
+					hasCr = true
+					break
+				}
+				i += 1
+			}
 		}
-		i += 1
 	}
 	if !hasCr {
 		if start == 0 {
 			return .Ok(raw)
 		}
-		return .Ok(raw.Slice(start, raw.Len()))
+		return .Ok(raw.Slice(start, rn))
 	}
 	let sb = StringBuilder.New()
 	var segStart = start
-	i = start
+	var i = start
 	for i < raw.Len() {
 		if raw.ByteAt(i) == b'\r' {
 			if i > segStart {

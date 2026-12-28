@@ -2,7 +2,9 @@
 
 fun SortedMapKeys(m: Map[String, Value]) -> List[String] {
 	let ks = m.Keys()
-	ks.Sort()
+	if ks.Len() > 1 {
+		ks.Sort()
+	}
 	ks
 }
 
@@ -86,10 +88,16 @@ fun CanEmitPlainYamlScalar(s: String, isKey: Bool) -> Bool {
 		i += 1
 	}
 
-	match ResolvePlainScalar(s) {
-		.Str(resolved) => resolved == s
-		_ => false
+	// Only scalars starting with these bytes can resolve to null/bool/int/float under YAML 1.2 Core Schema.
+	let c0 = s.ByteAt(0)
+	if c0 == b'~' || c0 == b'n' || c0 == b'N' || c0 == b't' || c0 == b'T' || c0 == b'f' ||
+			c0 == b'F' || c0 == b'+' || c0 == b'-' || c0 == b'.' || (c0 >= b'0' && c0 <= b'9') {
+		return match ResolvePlainScalar(s) {
+			.Str(resolved) => resolved == s
+			_ => false
+		}
 	}
+	true
 }
 
 fun CanEmitBlockLiteral(s: String) -> Bool {

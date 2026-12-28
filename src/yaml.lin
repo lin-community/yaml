@@ -150,12 +150,14 @@ fun IsBlankOrEolAt(src: String, idx: I64) -> Bool {
 
 @NoGC
 fun IsDocStartAt(src: String, idx: I64) -> Bool {
-	idx + 3 <= src.Len() && src.Slice(idx, idx + 3) == "---" && IsBlankOrEolAt(src, idx + 3)
+	src.Len() - idx >= 3 && src.ByteAt(idx) == b'-' && src.ByteAt(idx + 1) == b'-' &&
+		src.ByteAt(idx + 2) == b'-' && IsBlankOrEolAt(src, idx + 3)
 }
 
 @NoGC
 fun IsDocEndAt(src: String, idx: I64) -> Bool {
-	idx + 3 <= src.Len() && src.Slice(idx, idx + 3) == "..." && IsBlankOrEolAt(src, idx + 3)
+	src.Len() - idx >= 3 && src.ByteAt(idx) == b'.' && src.ByteAt(idx + 1) == b'.' &&
+		src.ByteAt(idx + 2) == b'.' && IsBlankOrEolAt(src, idx + 3)
 }
 
 @NoGC
@@ -198,7 +200,7 @@ fun CloneValueCounted(v: Value, countBox: List[I64], lineNum: I64) -> Value ! Ya
 			.Ok(.Seq(out))
 		}
 		.Map(m) => {
-			let out: Map[String, Value] = [:]
+			let out: Map[String, Value] = Map[String, Value].WithCapacity(m.Len())
 			let ks = m.Keys()
 			for k in ks {
 				if let .Some(cv) = m.Get(k) {

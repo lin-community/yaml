@@ -94,9 +94,23 @@ def YamlParser {
 	}
 
 	fun SkipHorizWs(var self) {
-		for self.pos < self.src.Len() && IsHorizWs(self.src.ByteAt(self.pos)) {
-			self.AdvanceByte()
+		let s = self.src
+		let n = s.Len()
+		var p = self.pos
+		fixed (s) {
+			unsafe {
+				let sp = s.AsPtr()
+				for p < n {
+					let b = *(sp + p)
+					if b != b' ' && b != b'\t' {
+						break
+					}
+					p += 1
+				}
+			}
 		}
+		self.col += p - self.pos
+		self.pos = p
 	}
 
 	fun AtLineEndOrComment(self) -> Bool {
@@ -136,77 +150,85 @@ def YamlParser {
 	}
 
 	fun PeekNextBlockLine(self) -> BlockLineInfo ! YamlError {
+		let s = self.src
+		let n = s.Len()
 		var p = self.pos
 		var curLine = self.line
-		let n = self.src.Len()
-		for p < n {
-			if IsDocMarkerAt(self.src, p) {
-				return .Ok(BlockLineInfo{
-					isEof: false
-					isDocMarker: true
-					indent: 0
-					contentPos: p
-					line: curLine
-				})
-			}
-			var spaces = 0
-			for p < n && self.src.ByteAt(p) == b' ' {
-				p += 1
-				spaces += 1
-			}
-			if p >= n {
-				break
-			}
-			let b = self.src.ByteAt(p)
-			if b == b'\n' {
-				p += 1
-				curLine += 1
-				continue
-			}
-			if b == b'#' {
-				for p < n && self.src.ByteAt(p) != b'\n' {
-					p += 1
-				}
-				if p < n {
-					p += 1
-					curLine += 1
-				}
-				continue
-			}
-			if b == b'\t' {
-				var q = p
-				for q < n && IsHorizWs(self.src.ByteAt(q)) {
-					q += 1
-				}
-				if q >= n {
-					break
-				}
-				let qb = self.src.ByteAt(q)
-				if qb == b'\n' {
-					p = q + 1
-					curLine += 1
-					continue
-				}
-				if qb == b'#' {
-					p = q
-					for p < n && self.src.ByteAt(p) != b'\n' {
-						p += 1
+		fixed (s) {
+			unsafe {
+				let sp = s.AsPtr()
+				for p < n {
+					if *(sp + p) == b'-' || *(sp + p) == b'.' {
+						if IsDocMarkerAt(s, p) {
+							return .Ok(BlockLineInfo{
+								isEof: false
+								isDocMarker: true
+								indent: 0
+								contentPos: p
+								line: curLine
+							})
+						}
 					}
-					if p < n {
+					var spaces = 0
+					for p < n && *(sp + p) == b' ' {
+						p += 1
+						spaces += 1
+					}
+					if p >= n {
+						break
+					}
+					let b = *(sp + p)
+					if b == b'\n' {
 						p += 1
 						curLine += 1
+						continue
 					}
-					continue
+					if b == b'#' {
+						for p < n && *(sp + p) != b'\n' {
+							p += 1
+						}
+						if p < n {
+							p += 1
+							curLine += 1
+						}
+						continue
+					}
+					if b == b'\t' {
+						var q = p
+						for q < n && IsHorizWs(*(sp + q)) {
+							q += 1
+						}
+						if q >= n {
+							break
+						}
+						let qb = *(sp + q)
+						if qb == b'\n' {
+							p = q + 1
+							curLine += 1
+							continue
+						}
+						if qb == b'#' {
+							p = q
+							for p < n && *(sp + p) != b'\n' {
+								p += 1
+							}
+							if p < n {
+								p += 1
+								curLine += 1
+							}
+							continue
+						}
+						return .Err(FormatLineErr(curLine, "tab character '\\t' cannot be used for indentation"))
+					}
+					return .Ok(BlockLineInfo{
+						isEof: false
+						isDocMarker: false
+						indent: spaces
+						contentPos: p
+						line: curLine
+					})
 				}
-				return .Err(FormatLineErr(curLine, "tab character '\\t' cannot be used for indentation"))
 			}
-			return .Ok(BlockLineInfo{
-				isEof: false
-				isDocMarker: false
-				indent: spaces
-				contentPos: p
-				line: curLine
-			})
 		}
 		.Ok(BlockLineInfo{
 			isEof: true
@@ -427,23 +449,29 @@ def YamlParser {
 
 	fun ParseSingleQuoted(var self, minIndent: I64) -> String ! YamlError {
 		let startLine = self.line
-		let n = self.src.Len()
+		let s = self.src
+		let n = s.Len()
 		var p = self.pos + 1
-		for p < n {
-			let b = self.src.ByteAt(p)
-			if b == b'\'' {
-				if p + 1 < n && self.src.ByteAt(p + 1) == b'\'' {
-					break
+		fixed (s) {
+			unsafe {
+				let sp = s.AsPtr()
+				for p < n {
+					let b = *(sp + p)
+					if b == b'\'' {
+						if n - p >= 2 && *(sp + p + 1) == b'\'' {
+							break
+						}
+						let contentStart = self.pos + 1
+						self.col += p + 1 - self.pos
+						self.pos = p + 1
+						return .Ok(s.Slice(contentStart, p))
+					}
+					if b == b'\n' {
+						break
+					}
+					p += 1
 				}
-				let contentStart = self.pos + 1
-				self.col += p + 1 - self.pos
-				self.pos = p + 1
-				return .Ok(self.src.Slice(contentStart, p))
 			}
-			if b == b'\n' {
-				break
-			}
-			p += 1
 		}
 		self.AdvanceByte() // '\''
 		let sb = StringBuilder.WithCapacity(32)

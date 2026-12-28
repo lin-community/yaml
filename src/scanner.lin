@@ -1,21 +1,27 @@
 def YamlParser {
 	fun ParseDoubleQuoted(var self, minIndent: I64) -> String ! YamlError {
 		let startLine = self.line
-		let n = self.src.Len()
+		let s = self.src
+		let n = s.Len()
 		// Fast path: no escapes/newlines means the literal slice is already the decoded string.
 		var p = self.pos + 1
-		for p < n {
-			let fb = self.src.ByteAt(p)
-			if fb == b'"' {
-				let contentStart = self.pos + 1
-				self.col += p + 1 - self.pos
-				self.pos = p + 1
-				return .Ok(self.src.Slice(contentStart, p))
+		fixed (s) {
+			unsafe {
+				let sp = s.AsPtr()
+				for p < n {
+					let fb = *(sp + p)
+					if fb == b'"' {
+						let contentStart = self.pos + 1
+						self.col += p + 1 - self.pos
+						self.pos = p + 1
+						return .Ok(s.Slice(contentStart, p))
+					}
+					if fb == b'\\' || fb == b'\n' {
+						break
+					}
+					p += 1
+				}
 			}
-			if fb == b'\\' || fb == b'\n' {
-				break
-			}
-			p += 1
 		}
 		self.AdvanceByte() // '"'
 		let sb = StringBuilder.WithCapacity(32)
