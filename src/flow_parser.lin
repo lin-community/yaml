@@ -151,7 +151,7 @@ def YamlParser {
 			if props.tag != "" {
 				return .Err(FormatLineErr(keyLine, "alias node cannot have a tag"))
 			}
-			keyVal = try self.ParseAlias(false)
+			keyVal = try self.ParseAlias(false, 0)
 		} else {
 			let start = self.pos
 			var prevWs = false
@@ -432,6 +432,9 @@ def YamlParser {
 			if !isQuotedKey && keyStr == "<<" {
 				_ = try self.ApplyMergeValue(val, mergeMaps, entryLine)
 			} else {
+				if explicit.Has(keyStr) {
+					return .Err(FormatLineErr(entryLine, "duplicate mapping key '" + keyStr + "'"))
+				}
 				explicit.Set(keyStr, val)
 			}
 		}
@@ -586,7 +589,7 @@ def YamlParser {
 			if props.tag != "" {
 				return .Err(FormatLineErr(nodeLine, "alias node cannot have a tag"))
 			}
-			val = try self.ParseAlias(false)
+			val = try self.ParseAlias(false, depth)
 			_ = try self.ConsumeRestOfLine()
 		} else if b == b'|' || b == b'>' {
 			let s = try self.ParseBlockScalar(minIndent)

@@ -49,7 +49,7 @@ def YamlParser {
 	fun New(src: String) -> YamlParser {
 		let anchors: Map[String, Value] = [:]
 		let active = Set[String].New()
-		let countBox: List[I64] = [0]
+		let countBox: List[I64] = [0, 0]
 		YamlParser{
 			src: src
 			pos: 0
@@ -70,6 +70,7 @@ def YamlParser {
 			self.stateUsed = false
 		}
 		self.aliasCountBox.Set(0, 0)
+		self.aliasCountBox.Set(1, 0)
 	}
 
 	fun AdvanceByte(var self) {
@@ -345,7 +346,7 @@ def YamlParser {
 		.Ok(NodeProps{ anchor: anchor; tag: tag })
 	}
 
-	fun ParseAlias(var self, inFlow: Bool) -> Value ! YamlError {
+	fun ParseAlias(var self, inFlow: Bool, depth: I64) -> Value ! YamlError {
 		let aliasLine = self.line
 		self.AdvanceByte() // '*'
 		let start = self.pos
@@ -374,7 +375,7 @@ def YamlParser {
 			return .Err(FormatLineErr(aliasLine, "cyclic alias reference '*" + name + "' is not supported"))
 		}
 		match self.anchors.Get(name) {
-			.Some(target) => CloneValueCounted(target, self.aliasCountBox, aliasLine)
+			.Some(target) => CloneValueCounted(target, self.aliasCountBox, aliasLine, depth)
 			.None => .Err(FormatLineErr(aliasLine, "unknown alias '*" + name + "'"))
 		}
 	}

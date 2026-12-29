@@ -49,6 +49,7 @@ def YamlError: ToString {
 
 const MAX_NESTING_DEPTH: I64 = 256
 const MAX_ALIAS_EXPANSION_NODES: I64 = 100000
+const MAX_ALIAS_EXPANSION_BYTES: I64 = 16777216
 const UTF8_BOM_0: U8 = 0xEF as U8
 const UTF8_BOM_1: U8 = 0xBB as U8
 const UTF8_BOM_2: U8 = 0xBF as U8
@@ -178,7 +179,10 @@ fun IsFlowPlainColonSep(src: String, nextIdx: I64) -> Bool {
 	IsFlowIndicator(src.ByteAt(nextIdx))
 }
 
-fun CloneValueCounted(v: Value, countBox: List[I64], lineNum: I64) -> Value ! YamlError {
+fun CloneValueCounted(v: Value, countBox: List[I64], lineNum: I64, depth: I64) -> Value ! YamlError {
+	if depth > MAX_NESTING_DEPTH {
+		return .Err(FormatLimitErr(lineNum, "maximum YAML nesting depth exceeded during alias expansion"))
+	}
 	let nextCount = countBox[0] + 1
 	if nextCount > MAX_ALIAS_EXPANSION_NODES {
 		return .Err(FormatLimitErr(lineNum, "alias expansion limit exceeded (potential YAML bomb)"))
@@ -190,11 +194,18 @@ fun CloneValueCounted(v: Value, countBox: List[I64], lineNum: I64) -> Value ! Ya
 		.Bool(b) => .Ok(.Bool(b))
 		.Int(n) => .Ok(.Int(n))
 		.Float(f) => .Ok(.Float(f))
-		.Str(s) => .Ok(.Str(s))
+		.Str(s) => {
+			let nextBytes = cb[1] + s.Len()
+			if nextBytes > MAX_ALIAS_EXPANSION_BYTES {
+				return .Err(FormatLimitErr(lineNum, "alias expansion byte budget exceeded (potential YAML bomb)"))
+			}
+			cb.Set(1, nextBytes)
+			.Ok(.Str(s))
+		}
 		.Seq(items) => {
 			let out: List[Value] = List[Value].WithCapacity(items.Len())
 			for item in items {
-				let cloned = try CloneValueCounted(item, cb, lineNum)
+				let cloned = try CloneValueCounted(item, cb, lineNum, depth + 1)
 				out.Push(cloned)
 			}
 			.Ok(.Seq(out))
@@ -203,8 +214,13 @@ fun CloneValueCounted(v: Value, countBox: List[I64], lineNum: I64) -> Value ! Ya
 			let out: Map[String, Value] = Map[String, Value].WithCapacity(m.Len())
 			let ks = m.Keys()
 			for k in ks {
+				let nextBytes = cb[1] + k.Len()
+				if nextBytes > MAX_ALIAS_EXPANSION_BYTES {
+					return .Err(FormatLimitErr(lineNum, "alias expansion byte budget exceeded (potential YAML bomb)"))
+				}
+				cb.Set(1, nextBytes)
 				if let .Some(cv) = m.Get(k) {
-					let cloned = try CloneValueCounted(cv, cb, lineNum)
+					let cloned = try CloneValueCounted(cv, cb, lineNum, depth + 1)
 					out.Set(k, cloned)
 				}
 			}

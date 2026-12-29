@@ -1150,3 +1150,146 @@ fun TestFromJsonEmptyInvalidUtf8AndBomBoundaries(t: ^testing.Test) {
 		.Err(e) => t.Fail("BOM-prefixed JSON must parse: " + e.ToString())
 	}
 }
+
+@Test
+fun TestDuplicateKeyGuardsAndAdvancedAliasDosBombs(t: ^testing.Test) {
+	// 1. Fail-closed duplicate key rejection in block and flow mappings (YAML 1.2 §3.2.1.1)
+	ExpectParseErrLine(t, "a: 1\na: 2\n", 2, "duplicate block key")
+	ExpectParseErrLine(t, #"a: 1\#n"a": 2\#n"#, 2, "duplicate plain vs quoted block key")
+	ExpectParseErrLine(t, #"1: one\#n"1": uno\#n"#, 2, "duplicate int vs string block key")
+	ExpectParseErrLine(t, "? dup\n: 1\n? dup\n: 2\n", 3, "duplicate explicit key")
+	ExpectParseErrLine(t, "m: {a: 1, b: 2, a: 3}\n", 1, "duplicate flow mapping key")
+
+	// Merge key `<<` with explicit override remains valid (explicit key wins over merged map)
+	let merged = MustParse(t, "base: &b\n  k: 1\nchild:\n  <<: *b\n  k: 2\n")
+	t.Equal(merged.GetIntOr("child.k", 0), 2)
+
+	// 2. String-heavy Billion-Laughs memory bomb (exceeds MAX_ALIAS_EXPANSION_BYTES before node count)
+	let bigLeaf = "A".Repeat(4096)
+	let strBomb = "s0: &s0 \"" + bigLeaf + "\"\n" +
+		"s1: &s1 [*s0, *s0, *s0, *s0, *s0, *s0, *s0, *s0, *s0, *s0]\n" +
+		"s2: &s2 [*s1, *s1, *s1, *s1, *s1, *s1, *s1, *s1, *s1, *s1]\n" +
+		"s3: &s3 [*s2, *s2, *s2, *s2, *s2, *s2, *s2, *s2, *s2, *s2]\n" +
+		"s4: &s4 [*s3, *s3, *s3, *s3, *s3, *s3, *s3, *s3, *s3, *s3]\n"
+	match Parse(strBomb) {
+		.Ok(_) => t.Fail("expected string-heavy alias memory bomb to fail closed")
+		.Err(e) => t.Equal(e.kind, "LimitExceeded")
+	}
+
+	// 3. Chained-anchor depth bomb (linear node count, but tree depth exceeds MAX_NESTING_DEPTH=256)
+	let sbDepth = StringBuilder.New()
+	sbDepth.Append("d0: &d0 [leaf]\n")
+	var i = 1
+	for i <= 270 {
+		sbDepth.Append("d")
+		sbDepth.AppendI64(i)
+		sbDepth.Append(": &d")
+		sbDepth.AppendI64(i)
+		sbDepth.Append(" [*d")
+		sbDepth.AppendI64(i - 1)
+		sbDepth.Append("]\n")
+		i += 1
+	}
+	match Parse(sbDepth.Build()) {
+		.Ok(_) => t.Fail("expected chained-anchor depth bomb to fail closed")
+		.Err(e) => t.Equal(e.kind, "LimitExceeded")
+	}
+
+	// 4. Block scalar header & explicit tag strict validation
+	for badHeader in [
+		"a: |0\n  x\n", "a: |--\n  x\n", "a: |22\n  x\n", "a: |#nospace\n  x\n", "a: !!bool yes\n",
+		"a: !!int notanint\n", "a: !!null notnull\n", "a: !!map scalar\n", "a: !!str [1, 2]\n",
+	] {
+		if let .Ok(_) = Parse(badHeader) {
+			t.Fail("expected YAML spec rejection for: " + badHeader)
+		}
+	}
+
+	// Valid header combinations: |2-, |-2, >2+, >+2
+	let hdrDoc = MustParse(t, """
+		a: |2-
+		    x
+		b: |-2
+		    y
+		c: >2+
+		    p
+		    q
+
+		d: >+2
+		    r
+		    s
+
+
+		""")
+	t.Equal(hdrDoc.GetStringOr("a", ""), "  x")
+	t.Equal(hdrDoc.GetStringOr("b", ""), "  y")
+	t.Equal(hdrDoc.GetStringOr("c", ""), "  p\n  q\n\n")
+	t.Equal(hdrDoc.GetStringOr("d", ""), "  r\n  s\n\n")
+}
+
+@When(BuildTarget.HAS_THREADS)
+@Test
+fun TestConcurrentYamlParseFormatAndJsonRace(t: ^testing.Test) {
+	let docSrc = """
+		defaults: &def
+		  retries: 3
+		  enabled: true
+		service:
+		  <<: *def
+		  name: core
+		  script: |-
+		    echo hello
+		    echo world
+		  tags: [alpha, beta]
+		"""
+	let workers = 8
+	let done = Channel[Bool].New(workers)
+	var w = 0
+	for w < workers {
+		let s = docSrc
+		let ch = done
+		_ = spawn {
+			var ok = true
+			var i = 0
+			for i < 64 {
+				match Parse(s) {
+					.Ok(v) => {
+						if v.GetIntOr("service.retries", 0) != 3 ||
+								v.GetStringOr("service.script", "") != "echo hello\necho world" {
+							ok = false
+						}
+						let rtYaml = Format(v)
+						match Parse(rtYaml) {
+							.Ok(v2) => if !v2.Equals(v) {
+								ok = false
+							}
+							.Err(_) => {
+								ok = false
+							}
+						}
+						let js = ToJson(v)
+						match FromJson(js) {
+							.Ok(vj) => if !vj.Equals(v) {
+								ok = false
+							}
+							.Err(_) => {
+								ok = false
+							}
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				i += 1
+			}
+			_ = ch <- ok
+		}
+		w += 1
+	}
+	var i = 0
+	for i < workers {
+		t.Assert(<-done ?? false, "concurrent YAML worker failed")
+		i += 1
+	}
+}

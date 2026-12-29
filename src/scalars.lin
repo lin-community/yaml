@@ -132,7 +132,7 @@ def YamlParser {
 			if props.tag != "" {
 				return .Err(FormatLineErr(nodeLine, "alias node cannot have a tag"))
 			}
-			val = try self.ParseAlias(true)
+			val = try self.ParseAlias(true, depth)
 		} else if b == b'[' {
 			isJsonLike = true
 			val = try self.ParseFlowSeq(minIndent, depth + 1)
@@ -270,6 +270,9 @@ def YamlParser {
 			if !isJsonLike && keyStr == "<<" {
 				_ = try self.ApplyMergeValue(entryVal, mergeMaps, entryLine)
 			} else {
+				if explicit.Has(keyStr) {
+					return .Err(FormatLineErr(entryLine, "duplicate mapping key '" + keyStr + "'"))
+				}
 				explicit.Set(keyStr, entryVal)
 			}
 
