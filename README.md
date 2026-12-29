@@ -1,6 +1,8 @@
 # yaml
 
-Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, deterministic block serializer, and `std.json` bridge for the [Lin](https://github.com/linlang-dev/lin) programming language.
+English | [简体中文](README.zh-CN.md)
+
+Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, deterministic block serializer, and `std.json` bridge for the [Lin](https://github.com/linlang-dev/lin) programming language. Requires **Lin `>=0.22.0`**.
 
 ## Features
 
@@ -25,11 +27,18 @@ Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, deterministic block
   - `Parse` resolves plain scalars strictly without trimming embedded whitespace (quoted scalars preserve whitespace verbatim; explicit tags reject padded tokens).
   - Deterministic block YAML serializer (`Format` & `FormatAll`) with sorted mapping keys, compact sequence-of-maps, and round-trip scalar quoting.
 
+## Recent Updates (`0.2.1`)
+
+- Upgraded to **Lin `>=0.22.0`** and migrated `std.json` aliases.
+- Fixed-pointer scanner loops, fast plain-scalar emission, and pre-sized maps.
+
 ## Installation
+
+Requires **Lin `>=0.22.0`**.
 
 ```toml
 [dependencies]
-"lin-community/yaml" = "0.2.0"
+"lin-community/yaml" = "0.2.1"
 ```
 
 ```bash
