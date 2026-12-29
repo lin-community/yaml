@@ -223,9 +223,27 @@ pub fun Parse(src: String) -> Value ! YamlError {
 	.Ok(docs[0])
 }
 
+/// Parses a single YAML 1.2 document from raw UTF-8 bytes into a `Value` AST (returns `Value.Null` for an empty document).
+pub fun ParseSlice(src: Slice[U8]) -> Value ! YamlError {
+	let clean = try PreprocessYamlSlice(src)
+	var parser = YamlParser.New(clean)
+	let docs = try parser.ParseStream(false)
+	if docs.Len() == 0 {
+		return .Ok(.Null)
+	}
+	.Ok(docs[0])
+}
+
 /// Parses a multi-document YAML 1.2 stream (`---` / `...`) into a `List[Value]`.
 pub fun ParseAll(src: String) -> List[Value] ! YamlError {
 	let clean = try PreprocessYamlInput(src)
+	var parser = YamlParser.New(clean)
+	parser.ParseStream(true)
+}
+
+/// Parses a multi-document YAML 1.2 stream (`---` / `...`) from raw UTF-8 bytes into a `List[Value]`.
+pub fun ParseAllSlice(src: Slice[U8]) -> List[Value] ! YamlError {
+	let clean = try PreprocessYamlSlice(src)
 	var parser = YamlParser.New(clean)
 	parser.ParseStream(true)
 }

@@ -27,18 +27,33 @@
   - `Parse` 严格解析普通标量且不裁剪内部空白（引号标量原样保留空白；显式标签拒绝前后填白 token）。
   - 确定性块级 YAML 序列化器（`Format` 与 `FormatAll`）：自动按映射键排序、输出紧凑映射序列并支持往返安全引号转义。
 
-## 近期更新（`0.2.1`）
+## 近期更新（`0.2.3`）
 
-- 升级至 **Lin `>=0.22.0`** 并迁移 `std.json` 别名。
-- 扫描器改用定指针循环，优化普通标量输出路径并预分配映射容量。
+- 引入 `core.simd.U8x16` 向量化缩进、换行、引号、普通/流式标量、转义与 64 字节展开 UTF-8 ASCII 扫描器（`src/simd_scan.lin`）。
+- 新增单遍裸映射键快速路径（`TryFastSimpleBlockMappingKey`）、`PeekNextBlockLine` 前瞻缓存、Core Schema O(1) 首字节分发、Clinger 精确 IEEE-754 浮点快速解析、无中间 AST 直出 `ToJson`/`ToJsonInto`，以及单缓冲 `List[U8]` 融合序列化器。
+- 新增零分配缓冲 API（`0 breaking`）：`ParseSlice`、`ParseAllSlice`、`EmitInto`、`EmitAllInto` 与 `ToJsonInto`。
+
+## 性能基准
+
+测试环境：Apple M6（`aarch64-macos`），`Lin 0.22.0-rc.1 --opt speed`，对比 `0.2.2` 基线与 Python PyYAML（`CSafeLoader`）：
+
+| 负载 | `yaml 0.2.2` | `yaml 0.2.3` | 加速比 | 参考对比 |
+| --- | ---: | ---: | ---: | ---: |
+| `BenchYamlParseK8sLike` | `139.5 us`（`19.2 MB/s`） | **`79.1 us`**（`33.8 MB/s`） | **1.76×** | — |
+| `BenchYamlEmitK8sLike` | `52.7 us`（`50.8 MB/s`） | **`48.1 us`**（`55.7 MB/s`） | **1.10×** | — |
+| `BenchYamlToJsonK8sLike` | `82.1 us`（`32.6 MB/s`，`314 allocs`） | **`41.7 us`**（`64.2 MB/s`，`95 allocs`） | **1.97×** | — |
+| 1 MiB K8s YAML（`Parse`） | `37.92 ms`（`26.4 MB/s`） | **`22.01 ms`**（`45.5 MB/s`） | **1.72×** | Python PyYAML `CSafeLoader`：`68.83 ms`（`14.5 MB/s`，**快 3.13×**） |
+| 1 MiB K8s YAML（`ParseSlice`） | — | **`22.10 ms`**（`45.3 MB/s`） | — | — |
+| 1 MiB K8s YAML（`EmitInto`，0 字节差异） | `14.47 ms`（`63.2 MB/s`） | **`13.39 ms`**（`68.3 MB/s`） | **1.08×** | — |
+| 1 MiB K8s YAML（`ToJsonInto`） | — | **`11.58 ms`**（`62.4 MB/s`） | — | — |
 
 ## 安装
 
-要求 **Lin `>=0.22.0`**。
+要求 **Lin `>=0.22.0-rc.1`**。
 
 ```toml
 [dependencies]
-"lin-community/yaml" = "0.2.1"
+"lin-community/yaml" = "0.2.3"
 ```
 
 ```bash

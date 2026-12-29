@@ -3,25 +3,19 @@ def YamlParser {
 		let startLine = self.line
 		let s = self.src
 		let n = s.Len()
-		// Fast path: no escapes/newlines means the literal slice is already the decoded string.
-		var p = self.pos + 1
+		// SIMD fast path: no escapes/newlines means the literal slice is already the decoded string.
+		let contentStart = self.pos + 1
+		var stop = contentStart
 		fixed (s) {
+			// SAFETY: `s` is pinned by `fixed`; `contentStart` is in `[0, n]`.
 			unsafe {
-				let sp = s.AsPtr()
-				for p < n {
-					let fb = *(sp + p)
-					if fb == b'"' {
-						let contentStart = self.pos + 1
-						self.col += p + 1 - self.pos
-						self.pos = p + 1
-						return .Ok(s.Slice(contentStart, p))
-					}
-					if fb == b'\\' || fb == b'\n' {
-						break
-					}
-					p += 1
-				}
+				stop = ScanDoubleQuotedSimdPtr(s.AsPtr(), contentStart, n)
 			}
+		}
+		if stop < n && s.ByteAt(stop) == b'"' {
+			self.col += stop + 1 - self.pos
+			self.pos = stop + 1
+			return .Ok(s.Slice(contentStart, stop))
 		}
 		self.AdvanceByte() // '"'
 		let sb = StringBuilder.WithCapacity(32)
@@ -325,14 +319,24 @@ def YamlParser {
 				}
 			}
 
-			// Consume content of this line from self.pos to '\n' or EOF.
+			// Consume content of this line from self.pos to '\n' or EOF via SIMD.
 			let textStart = self.pos
-			for self.pos < n && self.src.ByteAt(self.pos) != b'\n' {
-				self.AdvanceByte()
+			var lineEnd = textStart
+			let srcRef = self.src
+			fixed (srcRef) {
+				// SAFETY: `srcRef` is pinned by `fixed`; `textStart` is in `[0, n]`.
+				unsafe {
+					lineEnd = FindByteSimdPtr(srcRef.AsPtr(), textStart, n, b'\n')
+				}
 			}
-			lines.Push(self.src.Slice(textStart, self.pos))
-			if self.pos < n && self.src.ByteAt(self.pos) == b'\n' {
-				self.AdvanceByte()
+			lines.Push(srcRef.Slice(textStart, lineEnd))
+			if lineEnd < n {
+				self.pos = lineEnd + 1
+				self.line += 1
+				self.col = 0
+			} else {
+				self.col += lineEnd - textStart
+				self.pos = lineEnd
 			}
 		}
 

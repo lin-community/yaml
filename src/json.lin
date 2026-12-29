@@ -57,9 +57,72 @@ pub fun FromJsonValue(jv: json.Value) -> Value {
 	}
 }
 
-/// Serializes a YAML `Value` into a compact RFC 8259 JSON string (deterministic sorted object keys via `std.json.StringifyConfig{ sortKeys: true }`).
+fun EmitJsonValueToList(dst: List[U8], v: Value) {
+	match v {
+		.Null => AppendRawStr(dst, "null")
+		.Bool(b) => {
+			if b {
+				AppendRawStr(dst, "true")
+			} else {
+				AppendRawStr(dst, "false")
+			}
+		}
+		.Int(n) => AppendI64ToList(dst, n)
+		.Float(f) => {
+			if f == f && f != 1.0 / 0.0 && f != -1.0 / 0.0 {
+				AppendRawStr(dst, json.Value.Float(f).Stringify())
+			} else {
+				AppendRawStr(dst, "null")
+			}
+		}
+		.Str(s) => EmitJsonQuotedToList(dst, s)
+		.Seq(items) => {
+			dst.Push(b'[')
+			var i = 0
+			for i < items.Len() {
+				if i > 0 {
+					dst.Push(b',')
+				}
+				EmitJsonValueToList(dst, items[i])
+				i += 1
+			}
+			dst.Push(b']')
+		}
+		.Map(m) => {
+			dst.Push(b'{')
+			let ks = SortedMapKeys(m)
+			var i = 0
+			for i < ks.Len() {
+				if i > 0 {
+					dst.Push(b',')
+				}
+				let k = ks[i]
+				EmitJsonQuotedToList(dst, k)
+				dst.Push(b':')
+				if let .Some(cv) = m.Get(k) {
+					EmitJsonValueToList(dst, cv)
+				} else {
+					AppendRawStr(dst, "null")
+				}
+				i += 1
+			}
+			dst.Push(b'}')
+		}
+	}
+}
+
+/// Serializes a YAML `Value` directly into compact RFC 8259 JSON bytes appended to `dst`, returning bytes written.
+pub fun ToJsonInto(v: Value, dst: List[U8]) -> I64 {
+	let startLen = dst.Len()
+	EmitJsonValueToList(dst, v)
+	dst.Len() - startLen
+}
+
+/// Serializes a YAML `Value` into a compact RFC 8259 JSON string (deterministic sorted object keys).
 pub fun ToJson(v: Value) -> String {
-	ToJsonValue(v).StringifyWith(json.StringifyConfig{ sortKeys: true })
+	let dst = List[U8].WithCapacity(256)
+	EmitJsonValueToList(dst, v)
+	String.FromBytes(dst.AsSlice())
 }
 
 fun JsonLineForOffset(src: String, offset: I64) -> I64 {
@@ -69,12 +132,16 @@ fun JsonLineForOffset(src: String, offset: I64) -> I64 {
 		offset
 	}
 	var line: I64 = 1
-	var i = 0
-	for i < limit {
-		if src.ByteAt(i) == b'\n' {
-			line += 1
+	fixed (src) {
+		// SAFETY: `src` is pinned by `fixed`; `limit <= src.Len()`.
+		unsafe {
+			let sp = src.AsPtr()
+			var p = FindByteSimdPtr(sp, 0, limit, b'\n')
+			for p < limit {
+				line += 1
+				p = FindByteSimdPtr(sp, p + 1, limit, b'\n')
+			}
 		}
-		i += 1
 	}
 	line
 }
@@ -83,7 +150,7 @@ fun JsonLineForOffset(src: String, offset: I64) -> I64 {
 /// Duplicate object keys, trailing commas, unquoted keys, raw control characters, and trailing
 /// garbage are rejected via `std.json.Value.Parse`, mapped to a structured `YamlError`.
 pub fun FromJson(raw: String) -> Value ! YamlError {
-	if !raw.IsValidUtf8() {
+	if !IsValidUtf8Fast(raw) {
 		return .Err(YamlError{
 			kind: "InvalidUtf8"
 			message: "input is not valid UTF-8"

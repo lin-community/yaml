@@ -1,0 +1,890 @@
+import core.bits
+import core.mem
+import core.simd
+
+// Exact IEEE-754 double-precision powers of 10 from 10^0 through 10^22 (all 23 are exact in binary64).
+const YAML_POW10_F64: Array[F64, 23] = [
+	1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+	1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+]
+
+const YAML_HEX_UPPER: Array[U8, 16] = [
+	b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'A', b'B', b'C', b'D', b'E', b'F',
+]
+
+const YAML_HEX_LOWER: Array[U8, 16] = [
+	b'0', b'1', b'2', b'3', b'4', b'5', b'6', b'7', b'8', b'9', b'a', b'b', b'c', b'd', b'e', b'f',
+]
+
+// 256-entry LUT: 1 for bytes that can start a non-String YAML 1.2 Core Schema plain scalar
+// ('~', 'n', 'N', 't', 'T', 'f', 'F', '+', '-', '.', '0'..'9').
+const CORE_SCHEMA_START_LUT: Array[U8, 256] = [
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 1u8, 1u8, 0u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+	1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+]
+
+// '+', '-', '.'
+// '0'..'9'
+// 'F', 'N'
+// 'T'
+// 'f', 'n'
+// 't', '~'
+
+// 256-entry LUT: 1 for YAML indicator start bytes.
+const YAML_INDICATOR_START_LUT: Array[U8, 256] = [
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 0u8, 1u8,
+	1u8, 1u8, 0u8, 0u8, 1u8, 0u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 1u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 1u8, 0u8,
+	0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+]
+
+// ! " # % & ' * , -
+// : > ?
+// @
+// [ ]
+// `
+// { | }
+
+// 256-entry LUT: 1 for printable ASCII bytes always safe inside an unquoted YAML plain key
+// (0x20..0x7E excluding ':', '#', ',', '[', ']', '{', '}').
+const YAML_PLAIN_KEY_FAST_LUT: Array[U8, 256] = [
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 0u8, 1u8, 1u8,
+	1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 0u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+	1u8, 0u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+	1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 0u8, 1u8, 0u8, 1u8,
+	1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+	1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 0u8, 1u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+]
+
+// ' '..'/', excl '#', ','
+// '0'..'?', excl ':'
+// '@ '..'O'
+// 'P'..'_' excl '[', ']'
+// '`'..'o'
+// 'p'..0x7F excl '{', '}', DEL
+
+// 256-entry LUT: 1 for printable ASCII bytes always safe inside an unquoted YAML plain value
+// (0x20..0x7E excluding ':', '#').
+const YAML_PLAIN_VAL_FAST_LUT: Array[U8, 256] = [
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 0u8, 1u8, 1u8,
+	1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+	1u8, 0u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+	1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+	1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8,
+	1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+]
+
+// ' '..'/', excl '#'
+// '0'..'?', excl ':'
+// 'p'..0x7E, excl DEL
+
+// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+@NoGC
+unsafe fun FindByteSimdPtr(sp: *U8, pos: I64, n: I64, target: U8) -> I64 {
+	var p = pos
+	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	unsafe {
+		if n - p >= 16 {
+			let vt = simd.U8x16.Splat(target)
+			for p + 16 <= n {
+				let m = simd.U8x16.Load(sp + p).EqMask(vt)
+				if m != 0u32 {
+					return p + bits.TrailingZeros32(m) as I64
+				}
+				p += 16
+			}
+		}
+		for p < n {
+			if *(sp + p) == target {
+				return p
+			}
+			p += 1
+		}
+	}
+	n
+}
+
+// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+@NoGC
+unsafe fun ScanSpacesSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
+	var p = pos
+	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	unsafe {
+		if n - p >= 16 && *(sp + p) == b' ' {
+			let vSp = simd.U8x16.Splat(b' ')
+			for p + 16 <= n {
+				let m = simd.U8x16.Load(sp + p).EqMask(vSp)
+				if m != 0xFFFFu32 {
+					return p + bits.TrailingZeros32(~m & 0xFFFFu32) as I64
+				}
+				p += 16
+			}
+		}
+		for p < n && *(sp + p) == b' ' {
+			p += 1
+		}
+	}
+	p
+}
+
+// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+@NoGC
+unsafe fun ScanDoubleQuotedSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
+	var p = pos
+	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	unsafe {
+		if n - p >= 16 {
+			let vQ = simd.U8x16.Splat(b'"')
+			let vSl = simd.U8x16.Splat(b'\\')
+			let vNl = simd.U8x16.Splat(b'\n')
+			for p + 16 <= n {
+				let v = simd.U8x16.Load(sp + p)
+				let m = v.EqMask(vQ) | v.EqMask(vSl) | v.EqMask(vNl)
+				if m != 0u32 {
+					return p + bits.TrailingZeros32(m) as I64
+				}
+				p += 16
+			}
+		}
+		for p < n {
+			let b = *(sp + p)
+			if b == b'"' || b == b'\\' || b == b'\n' {
+				return p
+			}
+			p += 1
+		}
+	}
+	n
+}
+
+// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+@NoGC
+unsafe fun ScanSingleQuotedSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
+	var p = pos
+	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	unsafe {
+		if n - p >= 16 {
+			let vQ = simd.U8x16.Splat(b'\'')
+			let vNl = simd.U8x16.Splat(b'\n')
+			for p + 16 <= n {
+				let v = simd.U8x16.Load(sp + p)
+				let m = v.EqMask(vQ) | v.EqMask(vNl)
+				if m != 0u32 {
+					return p + bits.TrailingZeros32(m) as I64
+				}
+				p += 16
+			}
+		}
+		for p < n {
+			let b = *(sp + p)
+			if b == b'\'' || b == b'\n' {
+				return p
+			}
+			p += 1
+		}
+	}
+	n
+}
+
+// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+// Scans a block-mode plain line until `\n`, ` #` comment, or `: ` / `:\n` / `:EOF` mapping separator.
+@NoGC
+unsafe fun ScanPlainBlockLineSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
+	var p = pos
+	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	unsafe {
+		if n - p >= 16 {
+			let vNl = simd.U8x16.Splat(b'\n')
+			let vHash = simd.U8x16.Splat(b'#')
+			let vColon = simd.U8x16.Splat(b':')
+			for p + 16 <= n {
+				let v = simd.U8x16.Load(sp + p)
+				var m = v.EqMask(vNl) | v.EqMask(vHash) | v.EqMask(vColon)
+				for m != 0u32 {
+					let off = bits.TrailingZeros32(m) as I64
+					let idx = p + off
+					let b = *(sp + idx)
+					if b == b'\n' {
+						return idx
+					}
+					if b == b'#' {
+						if idx > pos {
+							let prev = *(sp + idx - 1)
+							if prev == b' ' || prev == b'\t' {
+								return idx
+							}
+						}
+					} else {
+						// b == b':'
+						if idx + 1 >= n {
+							return idx
+						}
+						let nb = *(sp + idx + 1)
+						if nb == b' ' || nb == b'\t' || nb == b'\n' {
+							return idx
+						}
+					}
+					m = m & m - 1u32
+				}
+				p += 16
+			}
+		}
+		for p < n {
+			let b = *(sp + p)
+			if b == b'\n' {
+				return p
+			}
+			if b == b'#' && p > pos {
+				let prev = *(sp + p - 1)
+				if prev == b' ' || prev == b'\t' {
+					return p
+				}
+			}
+			if b == b':' {
+				if p + 1 >= n {
+					return p
+				}
+				let nb = *(sp + p + 1)
+				if nb == b' ' || nb == b'\t' || nb == b'\n' {
+					return p
+				}
+			}
+			p += 1
+		}
+	}
+	n
+}
+
+// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+// Scans a flow-mode plain scalar segment until `\n`, flow indicator (`,[]{} `), ` #`, or flow colon sep.
+@NoGC
+unsafe fun ScanFlowPlainSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
+	var p = pos
+	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	unsafe {
+		if n - p >= 16 {
+			let vNl = simd.U8x16.Splat(b'\n')
+			let vComma = simd.U8x16.Splat(b',')
+			let vLbr = simd.U8x16.Splat(b'[')
+			let vRbr = simd.U8x16.Splat(b']')
+			let vLbrc = simd.U8x16.Splat(b'{')
+			let vRbrc = simd.U8x16.Splat(b'}')
+			let vHash = simd.U8x16.Splat(b'#')
+			let vColon = simd.U8x16.Splat(b':')
+			for p + 16 <= n {
+				let v = simd.U8x16.Load(sp + p)
+				var m = v.EqMask(vNl) | v.EqMask(vComma) | v.EqMask(vLbr) | v.EqMask(vRbr) |
+					v.EqMask(vLbrc) | v.EqMask(vRbrc) | v.EqMask(vHash) | v.EqMask(vColon)
+				for m != 0u32 {
+					let off = bits.TrailingZeros32(m) as I64
+					let idx = p + off
+					let b = *(sp + idx)
+					if b == b'#' {
+						if idx > pos {
+							let prev = *(sp + idx - 1)
+							if prev == b' ' || prev == b'\t' {
+								return idx
+							}
+						}
+					} else if b == b':' {
+						if idx + 1 >= n {
+							return idx
+						}
+						let nb = *(sp + idx + 1)
+						if nb == b' ' || nb == b'\t' || nb == b'\n' || IsFlowIndicator(nb) {
+							return idx
+						}
+					} else {
+						return idx
+					}
+					m = m & m - 1u32
+				}
+				p += 16
+			}
+		}
+		for p < n {
+			let b = *(sp + p)
+			if b == b'\n' || IsFlowIndicator(b) {
+				return p
+			}
+			if b == b'#' && p > pos {
+				let prev = *(sp + p - 1)
+				if prev == b' ' || prev == b'\t' {
+					return p
+				}
+			}
+			if b == b':' {
+				if p + 1 >= n {
+					return p
+				}
+				let nb = *(sp + p + 1)
+				if nb == b' ' || nb == b'\t' || nb == b'\n' || IsFlowIndicator(nb) {
+					return p
+				}
+			}
+			p += 1
+		}
+	}
+	n
+}
+
+// SAFETY: caller guarantees `sp` is valid for `[0, n)`.
+@NoGC
+unsafe fun FindNonAsciiSimdPtr(sp: *U8, n: I64) -> I64 {
+	var p = 0
+	// SAFETY: caller guarantees `sp` is valid for `[0, n)`.
+	unsafe {
+		if n >= 16 {
+			let vHi = simd.U8x16.Splat(0x80 as U8)
+			let vZero = simd.U8x16.Zero()
+			for p + 64 <= n {
+				let v0 = simd.U8x16.Load(sp + p)
+				let v1 = simd.U8x16.Load(sp + p + 16)
+				let v2 = simd.U8x16.Load(sp + p + 32)
+				let v3 = simd.U8x16.Load(sp + p + 48)
+				let combined = v0.BitOr(v1).BitOr(v2.BitOr(v3))
+				if combined.BitAnd(vHi).EqMask(vZero) != 0xFFFFu32 {
+					break
+				}
+				p += 64
+			}
+			for p + 16 <= n {
+				let v = simd.U8x16.Load(sp + p)
+				let m = v.BitAnd(vHi).EqMask(vZero)
+				if m != 0xFFFFu32 {
+					return p + bits.TrailingZeros32(~m & 0xFFFFu32) as I64
+				}
+				p += 16
+			}
+		}
+		for p < n {
+			if *(sp + p) >= 0x80 as U8 {
+				return p
+			}
+			p += 1
+		}
+	}
+	n
+}
+
+fun IsValidUtf8Fast(s: String) -> Bool {
+	let n = s.Len()
+	if n == 0 {
+		return true
+	}
+	var nonAscii = n
+	fixed (s) {
+		// SAFETY: `s` is pinned by `fixed`; `s.AsPtr()` is valid for `[0, n)`.
+		unsafe {
+			nonAscii = FindNonAsciiSimdPtr(s.AsPtr(), n)
+		}
+	}
+	if nonAscii == n {
+		return true
+	}
+	s.Slice(nonAscii, n).IsValidUtf8()
+}
+
+@NoGC
+fun IsValidUtf8SliceFast(src: Slice[U8]) -> Bool {
+	let n = src.Len()
+	if n == 0 {
+		return true
+	}
+	var ok = true
+	fixed (src) {
+		// SAFETY: `src` is pinned by `fixed`; `src.AsPtr()` is valid for `[0, n)`.
+		unsafe {
+			let sp = src.AsPtr()
+			var p = FindNonAsciiSimdPtr(sp, n)
+			for p < n {
+				let b0 = *(sp + p)
+				if b0 < 0x80 as U8 {
+					p += 1
+					continue
+				}
+				if b0 >= 0xC2 as U8 && b0 <= 0xDF as U8 {
+					if p + 1 >= n || (*(sp + p + 1) & (0xC0 as U8)) != 0x80 as U8 {
+						ok = false
+						break
+					}
+					p += 2
+				} else if b0 >= 0xE0 as U8 && b0 <= 0xEF as U8 {
+					if p + 2 >= n {
+						ok = false
+						break
+					}
+					let b1 = *(sp + p + 1)
+					let b2 = *(sp + p + 2)
+					if (b1 & (0xC0 as U8)) != 0x80 as U8 || (b2 & (0xC0 as U8)) != 0x80 as U8 {
+						ok = false
+						break
+					}
+					if (b0 == 0xE0 as U8 && b1 < 0xA0 as U8) || (b0 == 0xED as U8 && b1 >= 0xA0 as U8) {
+						ok = false
+						break
+					}
+					p += 3
+				} else if b0 >= 0xF0 as U8 && b0 <= 0xF4 as U8 {
+					if p + 3 >= n {
+						ok = false
+						break
+					}
+					let b1 = *(sp + p + 1)
+					let b2 = *(sp + p + 2)
+					let b3 = *(sp + p + 3)
+					if (b1 & (0xC0 as U8)) != 0x80 as U8 ||
+							(b2 & (0xC0 as U8)) != 0x80 as U8 || (b3 & (0xC0 as U8)) != 0x80 as U8 {
+						ok = false
+						break
+					}
+					if (b0 == 0xF0 as U8 && b1 < 0x90 as U8) || (b0 == 0xF4 as U8 && b1 > 0x8F as U8) {
+						ok = false
+						break
+					}
+					p += 4
+				} else {
+					ok = false
+					break
+				}
+			}
+		}
+	}
+	ok
+}
+
+// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+// Scans for YAML/JSON double-quoted escape characters (`< 0x20`, `0x7F`, `"`, `\`).
+@NoGC
+unsafe fun ScanQuoteEscapeSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
+	var p = pos
+	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	unsafe {
+		if n - p >= 16 {
+			let vCtrl = simd.U8x16.Splat(0x1F as U8)
+			let vQ = simd.U8x16.Splat(b'"')
+			let vSl = simd.U8x16.Splat(b'\\')
+			let vDel = simd.U8x16.Splat(0x7F as U8)
+			for p + 16 <= n {
+				let v = simd.U8x16.Load(sp + p)
+				let m = v.Max(vCtrl).EqMask(vCtrl) | v.EqMask(vQ) | v.EqMask(vSl) | v.EqMask(vDel)
+				if m != 0u32 {
+					return p + bits.TrailingZeros32(m) as I64
+				}
+				p += 16
+			}
+		}
+		for p < n {
+			let b = *(sp + p)
+			if b < 0x20 as U8 || b == 0x7F as U8 || b == b'"' || b == b'\\' {
+				return p
+			}
+			p += 1
+		}
+	}
+	n
+}
+
+// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+// Scans for JSON escape characters (`< 0x20`, `"`, `\`).
+@NoGC
+unsafe fun ScanJsonEscapeSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
+	var p = pos
+	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	unsafe {
+		if n - p >= 16 {
+			let vCtrl = simd.U8x16.Splat(0x1F as U8)
+			let vQ = simd.U8x16.Splat(b'"')
+			let vSl = simd.U8x16.Splat(b'\\')
+			for p + 16 <= n {
+				let v = simd.U8x16.Load(sp + p)
+				let m = v.Max(vCtrl).EqMask(vCtrl) | v.EqMask(vQ) | v.EqMask(vSl)
+				if m != 0u32 {
+					return p + bits.TrailingZeros32(m) as I64
+				}
+				p += 16
+			}
+		}
+		for p < n {
+			let b = *(sp + p)
+			if b < 0x20 as U8 || b == b'"' || b == b'\\' {
+				return p
+			}
+			p += 1
+		}
+	}
+	n
+}
+
+fun AppendRawStr(dst: List[U8], s: String) {
+	let n = s.Len()
+	if n == 0 {
+		return
+	}
+	let base = dst.Len()
+	dst.Reserve(n)
+	fixed (dst, s) {
+		// SAFETY: `dst.Reserve(n)` ensures capacity >= `base + n`; both buffers pinned.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			let sp = s.AsPtr()
+			if n <= 16 {
+				var i = 0
+				for i < n {
+					*(dp + i) = *(sp + i)
+					i += 1
+				}
+			} else {
+				mem.Copy(dp, sp, n)
+			}
+			dst.SetLen(base + n)
+		}
+	}
+}
+
+fun AppendRawSubstr(dst: List[U8], s: String, start: I64, end: I64) {
+	let n = end - start
+	if n <= 0 {
+		return
+	}
+	let base = dst.Len()
+	dst.Reserve(n)
+	fixed (dst, s) {
+		// SAFETY: `dst.Reserve(n)` ensures capacity >= `base + n`; `[start, end)` is within `s`.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			let sp = s.AsPtr() + start
+			if n <= 16 {
+				var i = 0
+				for i < n {
+					*(dp + i) = *(sp + i)
+					i += 1
+				}
+			} else {
+				mem.Copy(dp, sp, n)
+			}
+			dst.SetLen(base + n)
+		}
+	}
+}
+
+fun AppendSpacesToList(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	let base = dst.Len()
+	dst.Reserve(count)
+	fixed (dst) {
+		// SAFETY: `dst.Reserve(count)` ensures capacity >= `base + count`; `dst` pinned.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			if count <= 16 {
+				var i = 0
+				for i < count {
+					*(dp + i) = b' '
+					i += 1
+				}
+			} else {
+				mem.Set(dp, b' ', count)
+			}
+			dst.SetLen(base + count)
+		}
+	}
+}
+
+fun AppendNewlinesToList(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	let base = dst.Len()
+	dst.Reserve(count)
+	fixed (dst) {
+		// SAFETY: `dst.Reserve(count)` ensures capacity >= `base + count`; `dst` pinned.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			var i = 0
+			for i < count {
+				*(dp + i) = b'\n'
+				i += 1
+			}
+			dst.SetLen(base + count)
+		}
+	}
+}
+
+fun AppendCharUtf8(dst: List[U8], ch: Char) {
+	let cp = ch.Code() as U32
+	if cp < 0x80u32 {
+		dst.Push(cp as U8)
+	} else if cp < 0x800u32 {
+		dst.Push((0xC0u32 | (cp >> 6u32)) as U8)
+		dst.Push((0x80u32 | (cp & 0x3Fu32)) as U8)
+	} else if cp < 0x10000u32 {
+		dst.Push((0xE0u32 | (cp >> 12u32)) as U8)
+		dst.Push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)) as U8)
+		dst.Push((0x80u32 | (cp & 0x3Fu32)) as U8)
+	} else {
+		dst.Push((0xF0u32 | (cp >> 18u32)) as U8)
+		dst.Push((0x80u32 | ((cp >> 12u32) & 0x3Fu32)) as U8)
+		dst.Push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)) as U8)
+		dst.Push((0x80u32 | (cp & 0x3Fu32)) as U8)
+	}
+}
+
+fun AppendU64ToList(dst: List[U8], v: U64) {
+	if v == 0u64 {
+		dst.Push(b'0')
+		return
+	}
+	var buf: Array[U8, 24] = [
+		0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+		0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	]
+	var cur = v
+	var idx = 24
+	for cur > 0u64 {
+		idx -= 1
+		buf[idx] = (b'0' as U64 + cur % 10u64) as U8
+		cur = cur / 10u64
+	}
+	let n = 24 - idx
+	let base = dst.Len()
+	dst.Reserve(n)
+	fixed (dst) {
+		// SAFETY: `dst.Reserve(n)` ensures capacity >= `base + n`; `idx` is in `[0, 24)`.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			var i = 0
+			for i < n {
+				*(dp + i) = buf[idx + i]
+				i += 1
+			}
+			dst.SetLen(base + n)
+		}
+	}
+}
+
+fun AppendI64ToList(dst: List[U8], v: I64) {
+	if v == 0 {
+		dst.Push(b'0')
+		return
+	}
+	var mag: U64 = 0u64
+	if v < 0 {
+		dst.Push(b'-')
+		if v == 0x8000000000000000u64 as I64 {
+			mag = 0x8000000000000000u64
+		} else {
+			mag = (0 - v) as U64
+		}
+	} else {
+		mag = v as U64
+	}
+	AppendU64ToList(dst, mag)
+}
+
+fun EmitDoubleQuotedYamlToList(dst: List[U8], s: String) {
+	let n = s.Len()
+	var pos = n
+	fixed (s) {
+		// SAFETY: `s` is pinned by `fixed`; `s.AsPtr()` is valid for `[0, n)`.
+		unsafe {
+			pos = ScanQuoteEscapeSimdPtr(s.AsPtr(), 0, n)
+		}
+	}
+	if pos == n {
+		let base = dst.Len()
+		dst.Reserve(n + 2)
+		fixed (dst, s) {
+			// SAFETY: `dst.Reserve(n + 2)` ensures capacity >= `base + n + 2`; both buffers pinned.
+			unsafe {
+				let dp = dst.AsPtr() + base
+				*dp = b'"'
+				if n > 0 {
+					let sp = s.AsPtr()
+					if n <= 16 {
+						var i = 0
+						for i < n {
+							*(dp + 1 + i) = *(sp + i)
+							i += 1
+						}
+					} else {
+						mem.Copy(dp + 1, sp, n)
+					}
+				}
+				*(dp + 1 + n) = b'"'
+				dst.SetLen(base + n + 2)
+			}
+		}
+		return
+	}
+	dst.Reserve(n + 8)
+	dst.Push(b'"')
+	var segStart = 0
+	for pos < n {
+		if pos > segStart {
+			AppendRawSubstr(dst, s, segStart, pos)
+		}
+		let b = s.ByteAt(pos)
+		if b == 0 as U8 {
+			AppendRawStr(dst, "\\0")
+		} else if b == 0x07 as U8 {
+			AppendRawStr(dst, "\\a")
+		} else if b == 0x08 as U8 {
+			AppendRawStr(dst, "\\b")
+		} else if b == b'\t' {
+			AppendRawStr(dst, "\\t")
+		} else if b == b'\n' {
+			AppendRawStr(dst, "\\n")
+		} else if b == 0x0B as U8 {
+			AppendRawStr(dst, "\\v")
+		} else if b == 0x0C as U8 {
+			AppendRawStr(dst, "\\f")
+		} else if b == b'\r' {
+			AppendRawStr(dst, "\\r")
+		} else if b == 0x1B as U8 {
+			AppendRawStr(dst, "\\e")
+		} else if b == b'"' {
+			AppendRawStr(dst, #"\""#)
+		} else if b == b'\\' {
+			AppendRawStr(dst, #"\\"#)
+		} else {
+			let v = b as I64
+			AppendRawStr(dst, "\\x")
+			dst.Push(YAML_HEX_UPPER[(v >> 4) & 15])
+			dst.Push(YAML_HEX_UPPER[v & 15])
+		}
+		segStart = pos + 1
+		if segStart >= n {
+			break
+		}
+		fixed (s) {
+			// SAFETY: `s` is pinned by `fixed`; `segStart` is in `[0, n)`.
+			unsafe {
+				pos = ScanQuoteEscapeSimdPtr(s.AsPtr(), segStart, n)
+			}
+		}
+	}
+	if n > segStart {
+		AppendRawSubstr(dst, s, segStart, n)
+	}
+	dst.Push(b'"')
+}
+
+fun EmitJsonQuotedToList(dst: List[U8], s: String) {
+	let n = s.Len()
+	var pos = n
+	fixed (s) {
+		// SAFETY: `s` is pinned by `fixed`; `s.AsPtr()` is valid for `[0, n)`.
+		unsafe {
+			pos = ScanJsonEscapeSimdPtr(s.AsPtr(), 0, n)
+		}
+	}
+	if pos == n {
+		let base = dst.Len()
+		dst.Reserve(n + 2)
+		fixed (dst, s) {
+			// SAFETY: `dst.Reserve(n + 2)` ensures capacity >= `base + n + 2`; both buffers pinned.
+			unsafe {
+				let dp = dst.AsPtr() + base
+				*dp = b'"'
+				if n > 0 {
+					let sp = s.AsPtr()
+					if n <= 16 {
+						var i = 0
+						for i < n {
+							*(dp + 1 + i) = *(sp + i)
+							i += 1
+						}
+					} else {
+						mem.Copy(dp + 1, sp, n)
+					}
+				}
+				*(dp + 1 + n) = b'"'
+				dst.SetLen(base + n + 2)
+			}
+		}
+		return
+	}
+	dst.Reserve(n + 8)
+	dst.Push(b'"')
+	var segStart = 0
+	for pos < n {
+		if pos > segStart {
+			AppendRawSubstr(dst, s, segStart, pos)
+		}
+		let b = s.ByteAt(pos)
+		if b == b'"' {
+			AppendRawStr(dst, #"\""#)
+		} else if b == b'\\' {
+			AppendRawStr(dst, #"\\"#)
+		} else if b == 0x08 as U8 {
+			AppendRawStr(dst, "\\b")
+		} else if b == 0x0C as U8 {
+			AppendRawStr(dst, "\\f")
+		} else if b == b'\n' {
+			AppendRawStr(dst, "\\n")
+		} else if b == b'\r' {
+			AppendRawStr(dst, "\\r")
+		} else if b == b'\t' {
+			AppendRawStr(dst, "\\t")
+		} else {
+			let v = b as I64
+			AppendRawStr(dst, "\\u00")
+			dst.Push(YAML_HEX_LOWER[(v >> 4) & 15])
+			dst.Push(YAML_HEX_LOWER[v & 15])
+		}
+		segStart = pos + 1
+		if segStart >= n {
+			break
+		}
+		fixed (s) {
+			// SAFETY: `s` is pinned by `fixed`; `segStart` is in `[0, n)`.
+			unsafe {
+				pos = ScanJsonEscapeSimdPtr(s.AsPtr(), segStart, n)
+			}
+		}
+	}
+	if n > segStart {
+		AppendRawSubstr(dst, s, segStart, n)
+	}
+	dst.Push(b'"')
+}

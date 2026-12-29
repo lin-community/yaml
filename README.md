@@ -27,18 +27,33 @@ Pure-Lin YAML 1.2 Core Schema parser, multi-document loader, deterministic block
   - `Parse` resolves plain scalars strictly without trimming embedded whitespace (quoted scalars preserve whitespace verbatim; explicit tags reject padded tokens).
   - Deterministic block YAML serializer (`Format` & `FormatAll`) with sorted mapping keys, compact sequence-of-maps, and round-trip scalar quoting.
 
-## Recent Updates (`0.2.1`)
+## Recent Updates (`0.2.3`)
 
-- Upgraded to **Lin `>=0.22.0`** and migrated `std.json` aliases.
-- Fixed-pointer scanner loops, fast plain-scalar emission, and pre-sized maps.
+- `core.simd.U8x16` vectorized indentation, newline, quote, plain-scalar, flow-scalar, escape, and 64-byte unrolled UTF-8 ASCII scanners (`src/simd_scan.lin`).
+- Fast single-pass bare mapping key scanner (`TryFastSimpleBlockMappingKey`), `PeekNextBlockLine` lookahead caching, O(1) first-byte Core Schema dispatch, Clinger exact IEEE-754 float fast path, direct zero-intermediate-AST `ToJson` / `ToJsonInto`, and fused single-pass `List[U8]` serializer.
+- Additive zero-alloc buffer APIs (`0 breaking`): `ParseSlice`, `ParseAllSlice`, `EmitInto`, `EmitAllInto`, and `ToJsonInto`.
+
+## Benchmarks
+
+Measured on Apple M6 (`aarch64-macos`), `Lin 0.22.0-rc.1 --opt speed` vs `0.2.2` baseline and Python PyYAML (`CSafeLoader`):
+
+| Workload | `yaml 0.2.2` | `yaml 0.2.3` | Speedup | Reference |
+| --- | ---: | ---: | ---: | ---: |
+| `BenchYamlParseK8sLike` | `139.5 us` (`19.2 MB/s`) | **`79.1 us`** (`33.8 MB/s`) | **1.76×** | — |
+| `BenchYamlEmitK8sLike` | `52.7 us` (`50.8 MB/s`) | **`48.1 us`** (`55.7 MB/s`) | **1.10×** | — |
+| `BenchYamlToJsonK8sLike` | `82.1 us` (`32.6 MB/s`, `314 allocs`) | **`41.7 us`** (`64.2 MB/s`, `95 allocs`) | **1.97×** | — |
+| 1 MiB K8s YAML (`Parse`) | `37.92 ms` (`26.4 MB/s`) | **`22.01 ms`** (`45.5 MB/s`) | **1.72×** | Python PyYAML `CSafeLoader`: `68.83 ms` (`14.5 MB/s`, **3.13× faster**) |
+| 1 MiB K8s YAML (`ParseSlice`) | — | **`22.10 ms`** (`45.3 MB/s`) | — | — |
+| 1 MiB K8s YAML (`EmitInto`, 0-byte diff) | `14.47 ms` (`63.2 MB/s`) | **`13.39 ms`** (`68.3 MB/s`) | **1.08×** | — |
+| 1 MiB K8s YAML (`ToJsonInto`) | — | **`11.58 ms`** (`62.4 MB/s`) | — | — |
 
 ## Installation
 
-Requires **Lin `>=0.22.0`**.
+Requires **Lin `>=0.22.0-rc.1`**.
 
 ```toml
 [dependencies]
-"lin-community/yaml" = "0.2.1"
+"lin-community/yaml" = "0.2.3"
 ```
 
 ```bash

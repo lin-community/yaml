@@ -1293,3 +1293,107 @@ fun TestConcurrentYamlParseFormatAndJsonRace(t: ^testing.Test) {
 		i += 1
 	}
 }
+
+@Test
+fun TestParseSliceEmitIntoToJsonIntoAndSimdBoundaries(t: ^testing.Test) {
+	// 1. ParseSlice with UTF-8 BOM, CRLF, deep (>16-space) indentation, long URL/colon/hash scalars, and Unicode
+	let rawYaml = "﻿root:\r\n" +
+		"  plain_long: 0123456789abcdef_ghcr.io/org/svc:v1.2.3#tag_0123456789abcdef # trailing comment\r\n" +
+		"  dq_fast: \"0123456789abcdef_simd_double_quoted_0123456789abcdef\"\r\n" +
+		"  sq_fast: '0123456789abcdef_simd_single_quoted_0123456789abcdef'\r\n" +
+		"  unicode_val: \"0123456789abcdef中文🚀0123456789abcdef\"\r\n" +
+		"  flow_arr: [0123456789abcdef_a:b, 0123456789abcdef_c#d, 3.14, 0.25, -42, true, null]\r\n" +
+		"  deep:\r\n" + "                    nested_20_spaces: ok\r\n"
+
+	let docSlice = match ParseSlice(rawYaml.Bytes()) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("ParseSlice failed: " + e.ToString())
+			.Null
+		}
+	}
+	let docStr = MustParse(t, rawYaml)
+	t.Assert(docSlice.Equals(docStr), "ParseSlice must match Parse identically")
+	t.Equal(docSlice.GetStringOr("root.plain_long", ""), "0123456789abcdef_ghcr.io/org/svc:v1.2.3#tag_0123456789abcdef")
+	t.Equal(docSlice.GetStringOr("root.deep.nested_20_spaces", ""), "ok")
+
+	// 2. ParseAllSlice & EmitAllInto multi-document stream
+	let multi = "---\na: 1\n---\nb: [2, 3]\n...\n"
+	let docs: List[Value] = match ParseAllSlice(multi.Bytes()) {
+		.Ok(ds) => ds
+		.Err(e) => {
+			t.Fail("ParseAllSlice failed: " + e.ToString())
+			[]
+		}
+	}
+	t.Equal(docs.Len(), 2)
+	t.Equal(docs[0].GetIntOr("a", 0), 1)
+	t.Equal(docs[1].GetIntOr("b.1", 0), 3)
+
+	let allBuf: List[U8] = List[U8].WithCapacity(64)
+	let allWritten = EmitAllInto(docs, allBuf)
+	t.Equal(allWritten, FormatAll(docs).Len())
+	t.Equal(String.FromBytes(allBuf.AsSlice()), FormatAll(docs))
+
+	// 3. EmitInto & ToJsonInto with non-empty prefix preservation
+	let emitBuf: List[U8] = List[U8].WithCapacity(256)
+	emitBuf.Push(b'#')
+	emitBuf.Push(b'\n')
+	let expectedFmt = Format(docStr)
+	let emitN = EmitInto(docStr, emitBuf)
+	t.Equal(emitN, expectedFmt.Len())
+	t.Equal(String.FromBytes(emitBuf.AsSlice()), "#\n" + expectedFmt)
+
+	let jsonBuf: List[U8] = List[U8].WithCapacity(256)
+	let expectedJson = ToJson(docStr)
+	let jsonN = ToJsonInto(docStr, jsonBuf)
+	t.Equal(jsonN, expectedJson.Len())
+	t.Equal(String.FromBytes(jsonBuf.AsSlice()), expectedJson)
+	let rtJson = match FromJson(expectedJson) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("FromJson round-trip failed: " + e.ToString())
+			.Null
+		}
+	}
+	t.Assert(rtJson.Equals(docStr), "ToJsonInto -> FromJson round-trip mismatch")
+
+	// 4. ParseSlice fail-closed malformed UTF-8 across SIMD 64-byte boundaries
+	let pad = "k: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	let badSeqs: List[List[U8]] = [
+		[0xFFu8], [0xC0u8, 0xAFu8], [0xE0u8, 0x80u8, 0xAFu8], [0xEDu8, 0xA0u8, 0x80u8],
+		[0xF4u8, 0x90u8, 0x80u8, 0x80u8], [0xE2u8, 0x82u8],
+	]
+	for seq in badSeqs {
+		let buf: List[U8] = List[U8].WithCapacity(pad.Len() + seq.Len() + 1)
+		for b in pad.Bytes() {
+			buf.Push(b)
+		}
+		for b in seq {
+			buf.Push(b)
+		}
+		buf.Push(b'\n')
+		match ParseSlice(buf.AsSlice()) {
+			.Ok(_) => t.Fail("expected ParseSlice to reject malformed UTF-8")
+			.Err(e) => t.Equal(e.kind, "InvalidUtf8")
+		}
+	}
+
+	// 5. Billion-laughs alias bomb & deep flow nesting DoS via ParseSlice
+	let bomb = #"a: &a ["lol", "lol", "lol", "lol", "lol", "lol", "lol", "lol", "lol"]\#n"# +
+		"b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a]\n" +
+		"c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]\n" +
+		"d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c]\n" +
+		"e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d]\n" +
+		"f: &f [*e, *e, *e, *e, *e, *e, *e, *e, *e]\n"
+	match ParseSlice(bomb.Bytes()) {
+		.Ok(_) => t.Fail("expected ParseSlice to reject billion-laughs alias bomb")
+		.Err(e) => t.Equal(e.kind, "LimitExceeded")
+	}
+
+	let deepFlow = "[".Repeat(260) + "]".Repeat(260) + "\n"
+	match ParseSlice(deepFlow.Bytes()) {
+		.Ok(_) => t.Fail("expected ParseSlice to reject 260-deep flow nesting")
+		.Err(e) => t.Equal(e.kind, "LimitExceeded")
+	}
+}

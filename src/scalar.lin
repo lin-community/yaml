@@ -2,148 +2,329 @@
 
 @NoGC
 fun TryParseYamlHexInt(digits: String) -> ?I64 {
-	if digits.Len() == 0 {
+	let n = digits.Len()
+	if n == 0 {
 		return .None
 	}
 	let maxI64: I64 = 9223372036854775807
 	var acc: I64 = 0
-	var i = 0
-	for i < digits.Len() {
-		let d = HexVal(digits.ByteAt(i))
-		if d < 0 {
-			return .None
+	var ok = true
+	fixed (digits) {
+		// SAFETY: `digits` is pinned by `fixed`; `digits.AsPtr()` is valid for `[0, n)`.
+		unsafe {
+			let dp = digits.AsPtr()
+			var i = 0
+			for i < n {
+				let d = HexVal(*(dp + i))
+				if d < 0 || acc > (maxI64 - d) / 16 {
+					ok = false
+					break
+				}
+				acc = acc * 16 + d
+				i += 1
+			}
 		}
-		if acc > (maxI64 - d) / 16 {
-			return .None
-		}
-		acc = acc * 16 + d
-		i += 1
+	}
+	if !ok {
+		return .None
 	}
 	.Some(acc)
 }
 
 @NoGC
 fun TryParseYamlOctInt(digits: String) -> ?I64 {
-	if digits.Len() == 0 {
+	let n = digits.Len()
+	if n == 0 {
 		return .None
 	}
 	let maxI64: I64 = 9223372036854775807
 	var acc: I64 = 0
-	var i = 0
-	for i < digits.Len() {
-		let b = digits.ByteAt(i)
-		if b < b'0' || b > b'7' {
-			return .None
+	var ok = true
+	fixed (digits) {
+		// SAFETY: `digits` is pinned by `fixed`; `digits.AsPtr()` is valid for `[0, n)`.
+		unsafe {
+			let dp = digits.AsPtr()
+			var i = 0
+			for i < n {
+				let b = *(dp + i)
+				if b < b'0' || b > b'7' {
+					ok = false
+					break
+				}
+				let d = (b - b'0') as I64
+				if acc > (maxI64 - d) / 8 {
+					ok = false
+					break
+				}
+				acc = acc * 8 + d
+				i += 1
+			}
 		}
-		let d = (b - b'0') as I64
-		if acc > (maxI64 - d) / 8 {
-			return .None
-		}
-		acc = acc * 8 + d
-		i += 1
+	}
+	if !ok {
+		return .None
 	}
 	.Some(acc)
 }
 
+@NoGC
 fun TryParseYamlDecInt(tok: String) -> ?I64 {
-	if tok.Len() == 0 {
+	let n = tok.Len()
+	if n == 0 {
 		return .None
 	}
-	var i = 0
-	let b0 = tok.ByteAt(0)
-	if b0 == b'+' || b0 == b'-' {
-		i = 1
-	}
-	if i >= tok.Len() {
-		return .None
-	}
-	var j = i
-	for j < tok.Len() {
-		if !IsAsciiDigit(tok.ByteAt(j)) {
-			return .None
+	var neg = false
+	var acc: U64 = 0u64
+	var ok = true
+	fixed (tok) {
+		// SAFETY: `tok` is pinned by `fixed`; `tok.AsPtr()` is valid for `[0, n)`.
+		unsafe {
+			let tp = tok.AsPtr()
+			var i = 0
+			let b0 = *tp
+			if b0 == b'+' {
+				i = 1
+			} else if b0 == b'-' {
+				neg = true
+				i = 1
+			}
+			if i >= n {
+				ok = false
+			} else {
+				let limit: U64 = if neg {
+					0x8000000000000000u64
+				} else {
+					0x7FFFFFFFFFFFFFFFu64
+				}
+				for i < n {
+					let b = *(tp + i)
+					if b < b'0' || b > b'9' {
+						ok = false
+						break
+					}
+					let d = (b - b'0') as U64
+					if acc > (limit - d) / 10u64 {
+						ok = false
+						break
+					}
+					acc = acc * 10u64 + d
+					i += 1
+				}
+			}
 		}
-		j += 1
 	}
-	if tok == "-0" || tok == "+0" {
+	if !ok {
+		return .None
+	}
+	if !neg {
+		return .Some(acc as I64)
+	}
+	if acc == 0u64 {
 		return .Some(0)
 	}
-	I64.Parse(tok)
+	if acc == 0x8000000000000000u64 {
+		return .Some(0x8000000000000000u64 as I64)
+	}
+	.Some(0 - acc as I64)
 }
 
 fun TryParseYamlFloat(tok: String) -> ?F64 {
-	if tok.Len() == 0 {
+	let n = tok.Len()
+	if n == 0 {
 		return .None
 	}
-	if tok == ".inf" || tok == ".Inf" || tok == ".INF" || tok == "+.inf" || tok == "+.Inf" || tok == "+.INF" {
-		return .Some(1.0 / 0.0)
-	}
-	if tok == "-.inf" || tok == "-.Inf" || tok == "-.INF" {
-		return .Some(-1.0 / 0.0)
-	}
-	if tok == ".nan" || tok == ".NaN" || tok == ".NAN" {
-		return .Some(0.0 / 0.0)
+	let b0 = tok.ByteAt(0)
+	if b0 == b'.' || b0 == b'+' || b0 == b'-' {
+		if tok == ".inf" || tok == ".Inf" || tok == ".INF" || tok == "+.inf" || tok == "+.Inf" || tok == "+.INF" {
+			return .Some(1.0 / 0.0)
+		}
+		if tok == "-.inf" || tok == "-.Inf" || tok == "-.INF" {
+			return .Some(-1.0 / 0.0)
+		}
+		if tok == ".nan" || tok == ".NaN" || tok == ".NAN" {
+			return .Some(0.0 / 0.0)
+		}
 	}
 
-	// YAML 1.2 Core Schema floats require a '.' or exponent marker (plain integers resolve as Int first).
-	var hasFloatMarker = false
-	var i = 0
-	for i < tok.Len() {
-		let b = tok.ByteAt(i)
-		if b == b'.' || b == b'e' || b == b'E' {
-			hasFloatMarker = true
-			break
+	// Single-pass @NoGC validation + exact Clinger IEEE-754 fast path (mant < 2^53 && |decExp| <= 22).
+	var fastOk = false
+	var fastVal: F64 = 0.0
+	var needSlow = false
+	fixed (tok) {
+		// SAFETY: `tok` is pinned by `fixed`; `tok.AsPtr()` is valid for `[0, n)`.
+		unsafe {
+			let tp = tok.AsPtr()
+			var p = 0
+			var neg = false
+			if *tp == b'+' {
+				p = 1
+			} else if *tp == b'-' {
+				neg = true
+				p = 1
+			}
+			if p < n {
+				var mant: U64 = 0u64
+				var sigDigits: I64 = 0
+				var intDigits: I64 = 0
+				var fracDigits: I64 = 0
+				var hasDot = false
+				var hasExp = false
+				var expVal: I64 = 0
+				var valid = true
+
+				for p < n {
+					let b = *(tp + p)
+					if b >= b'0' && b <= b'9' {
+						intDigits += 1
+						let d = (b - b'0') as U64
+						if sigDigits > 0 || d != 0u64 {
+							sigDigits += 1
+							if sigDigits <= 18 {
+								mant = mant * 10u64 + d
+							}
+						}
+						p += 1
+					} else {
+						break
+					}
+				}
+				if p < n && *(tp + p) == b'.' {
+					hasDot = true
+					p += 1
+					for p < n {
+						let b = *(tp + p)
+						if b >= b'0' && b <= b'9' {
+							fracDigits += 1
+							let d = (b - b'0') as U64
+							if sigDigits > 0 || d != 0u64 {
+								sigDigits += 1
+								if sigDigits <= 18 {
+									mant = mant * 10u64 + d
+								}
+							}
+							p += 1
+						} else {
+							break
+						}
+					}
+				}
+				if intDigits == 0 && fracDigits == 0 {
+					valid = false
+				}
+				if valid && p < n && (*(tp + p) == b'e' || *(tp + p) == b'E') {
+					hasExp = true
+					p += 1
+					var expNeg = false
+					if p < n {
+						let eb = *(tp + p)
+						if eb == b'+' {
+							p += 1
+						} else if eb == b'-' {
+							expNeg = true
+							p += 1
+						}
+					}
+					var expDigits = 0
+					for p < n {
+						let b = *(tp + p)
+						if b >= b'0' && b <= b'9' {
+							expDigits += 1
+							if expVal < 100000 {
+								expVal = expVal * 10 + (b - b'0') as I64
+							}
+							p += 1
+						} else {
+							valid = false
+							break
+						}
+					}
+					if expDigits == 0 {
+						valid = false
+					}
+					if expNeg {
+						expVal = -expVal
+					}
+				}
+				if valid && p == n && (hasDot || hasExp) {
+					if sigDigits == 0 {
+						fastVal = if neg { -0.0 } else { 0.0 }
+						fastOk = true
+					} else {
+						let decExp = expVal - fracDigits
+						if sigDigits <= 16 && mant <= 9007199254740991u64 && decExp >= -22 && decExp <= 22 {
+							let mag = if decExp >= 0 {
+								mant as F64 * YAML_POW10_F64[decExp]
+							} else {
+								mant as F64 / YAML_POW10_F64[-decExp]
+							}
+							fastVal = if neg { -mag } else { mag }
+							fastOk = true
+						} else {
+							needSlow = true
+						}
+					}
+				}
+			}
 		}
-		i += 1
 	}
-	if !hasFloatMarker {
+	if fastOk {
+		return .Some(fastVal)
+	}
+	if !needSlow {
 		return .None
 	}
-	// Delegate to core.math.ParseF64 (strict, no trimming, correctly rounded) so JSON and YAML floats agree bit-for-bit.
+	// Delegate long/extreme floats to core.math.ParseF64 (strict, correctly rounded).
 	math.ParseF64(tok.Bytes())
 }
 
 /// Resolves an untagged plain scalar according to the YAML 1.2 Core Schema (§10.3.2).
 pub fun ResolvePlainScalar(tok: String) -> Value {
-	if tok.Len() == 0 || tok == "~" || tok == "null" || tok == "Null" || tok == "NULL" {
+	let n = tok.Len()
+	if n == 0 {
 		return .Null
 	}
-	if tok == "true" || tok == "True" || tok == "TRUE" {
-		return .Bool(true)
+	let b0 = tok.ByteAt(0)
+	// Fast O(1) first-byte reject: only scalars starting with ~, n/N, t/T, f/F, +, -, ., 0..9 can be non-String.
+	if CORE_SCHEMA_START_LUT[b0 as I64] == 0u8 {
+		return .Str(tok)
 	}
-	if tok == "false" || tok == "False" || tok == "FALSE" {
-		return .Bool(false)
-	}
-	if tok.StartsWith("0x") && tok.Len() > 2 {
-		var allHex = true
-		var i = 2
-		for i < tok.Len() {
-			if HexVal(tok.ByteAt(i)) < 0 {
-				allHex = false
-				break
-			}
-			i += 1
+	if b0 == b'~' {
+		if n == 1 {
+			return .Null
 		}
-		if allHex {
-			if let .Some(v) = TryParseYamlHexInt(tok.Slice(2, tok.Len())) {
+		return .Str(tok)
+	}
+	if b0 == b'n' || b0 == b'N' {
+		if n == 4 && (tok == "null" || tok == "Null" || tok == "NULL") {
+			return .Null
+		}
+		return .Str(tok)
+	}
+	if b0 == b't' || b0 == b'T' {
+		if n == 4 && (tok == "true" || tok == "True" || tok == "TRUE") {
+			return .Bool(true)
+		}
+		return .Str(tok)
+	}
+	if b0 == b'f' || b0 == b'F' {
+		if n == 5 && (tok == "false" || tok == "False" || tok == "FALSE") {
+			return .Bool(false)
+		}
+		return .Str(tok)
+	}
+	if b0 == b'0' && n > 2 {
+		let b1 = tok.ByteAt(1)
+		if b1 == b'x' {
+			if let .Some(v) = TryParseYamlHexInt(tok.Slice(2, n)) {
 				return .Int(v)
 			}
+			return .Str(tok)
 		}
-	}
-	if tok.StartsWith("0o") && tok.Len() > 2 {
-		var allOct = true
-		var i = 2
-		for i < tok.Len() {
-			let b = tok.ByteAt(i)
-			if b < b'0' || b > b'7' {
-				allOct = false
-				break
-			}
-			i += 1
-		}
-		if allOct {
-			if let .Some(v) = TryParseYamlOctInt(tok.Slice(2, tok.Len())) {
+		if b1 == b'o' {
+			if let .Some(v) = TryParseYamlOctInt(tok.Slice(2, n)) {
 				return .Int(v)
 			}
+			return .Str(tok)
 		}
 	}
 	if let .Some(iv) = TryParseYamlDecInt(tok) {
@@ -228,8 +409,40 @@ fun ScalarValueToKeyString(v: Value, lineNum: I64) -> String ! YamlError {
 
 // --- Input Preprocessing ---
 
+fun NormalizeYamlCr(raw: String, start: I64, firstCr: I64) -> String {
+	let rn = raw.Len()
+	let out = List[U8].WithCapacity(rn - start)
+	var segStart = start
+	var pos = firstCr
+	for pos < rn {
+		if pos > segStart {
+			AppendRawSubstr(out, raw, segStart, pos)
+		}
+		out.Push(b'\n')
+		if pos + 1 < rn && raw.ByteAt(pos + 1) == b'\n' {
+			pos += 2
+		} else {
+			pos += 1
+		}
+		segStart = pos
+		if segStart >= rn {
+			break
+		}
+		fixed (raw) {
+			// SAFETY: `raw` is pinned by `fixed`; `segStart` is in `[0, rn)`.
+			unsafe {
+				pos = FindByteSimdPtr(raw.AsPtr(), segStart, rn, b'\r')
+			}
+		}
+	}
+	if rn > segStart {
+		AppendRawSubstr(out, raw, segStart, rn)
+	}
+	String.FromBytes(out.AsSlice())
+}
+
 fun PreprocessYamlInput(raw: String) -> String ! YamlError {
-	if !raw.IsValidUtf8() {
+	if !IsValidUtf8Fast(raw) {
 		return .Err(YamlError{
 			kind: "InvalidUtf8"
 			message: "input is not valid UTF-8"
@@ -238,52 +451,56 @@ fun PreprocessYamlInput(raw: String) -> String ! YamlError {
 		})
 	}
 	var start = 0
-	if raw.Len() >= UTF8_BOM_LEN && raw.ByteAt(0) == UTF8_BOM_0 &&
-			raw.ByteAt(1) == UTF8_BOM_1 && raw.ByteAt(2) == UTF8_BOM_2 {
+	let rn = raw.Len()
+	if rn >= UTF8_BOM_LEN && raw.ByteAt(0) == UTF8_BOM_0 && raw.ByteAt(1) == UTF8_BOM_1 &&
+			raw.ByteAt(2) == UTF8_BOM_2 {
 		start = UTF8_BOM_LEN
 	}
-	var hasCr = false
-	let rn = raw.Len()
+	var firstCr = rn
 	fixed (raw) {
+		// SAFETY: `raw` is pinned by `fixed`; `start` is in `[0, rn]`.
 		unsafe {
-			let rp = raw.AsPtr()
-			var i = start
-			for i < rn {
-				if *(rp + i) == b'\r' {
-					hasCr = true
-					break
-				}
-				i += 1
-			}
+			firstCr = FindByteSimdPtr(raw.AsPtr(), start, rn, b'\r')
 		}
 	}
-	if !hasCr {
+	if firstCr == rn {
 		if start == 0 {
 			return .Ok(raw)
 		}
 		return .Ok(raw.Slice(start, rn))
 	}
-	let sb = StringBuilder.New()
-	var segStart = start
-	var i = start
-	for i < raw.Len() {
-		if raw.ByteAt(i) == b'\r' {
-			if i > segStart {
-				sb.Append(raw.Slice(segStart, i))
-			}
-			sb.AppendByte(b'\n')
-			if i + 1 < raw.Len() && raw.ByteAt(i + 1) == b'\n' {
-				i += 2
-			} else {
-				i += 1
-			}
-			segStart = i
-		} else {
-			i += 1
+	.Ok(NormalizeYamlCr(raw, start, firstCr))
+}
+
+fun PreprocessYamlSlice(raw: Slice[U8]) -> String ! YamlError {
+	if !IsValidUtf8SliceFast(raw) {
+		return .Err(YamlError{
+			kind: "InvalidUtf8"
+			message: "input is not valid UTF-8"
+			line: 1
+			offset: 0
+		})
+	}
+	let rn = raw.Len()
+	var start = 0
+	if rn >= UTF8_BOM_LEN && raw[0] == UTF8_BOM_0 && raw[1] == UTF8_BOM_1 && raw[2] == UTF8_BOM_2 {
+		start = UTF8_BOM_LEN
+	}
+	let s = if start == 0 {
+		String.FromBytes(raw)
+	} else {
+		String.FromBytes(raw[start..rn])
+	}
+	let sn = s.Len()
+	var firstCr = sn
+	fixed (s) {
+		// SAFETY: `s` is pinned by `fixed`; `s.AsPtr()` is valid for `[0, sn)`.
+		unsafe {
+			firstCr = FindByteSimdPtr(s.AsPtr(), 0, sn, b'\r')
 		}
 	}
-	if raw.Len() > segStart {
-		sb.Append(raw.Slice(segStart, raw.Len()))
+	if firstCr == sn {
+		return .Ok(s)
 	}
-	.Ok(sb.Build())
+	.Ok(NormalizeYamlCr(s, 0, firstCr))
 }
