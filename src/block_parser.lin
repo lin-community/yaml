@@ -36,6 +36,72 @@ def YamlParser {
 		.Ok(val)
 	}
 
+	fun ParseSingleDocument(var self) -> Value ! YamlError {
+		var hasDoc = false
+		var result = Value.Null
+		var sawDirectives = false
+
+		for self.pos < self.src.Len() {
+			let next = try self.PeekNextBlockLine()
+			if next.isEof {
+				if sawDirectives {
+					return .Err(FormatLineErr(self.line, "expected '---' after YAML directive"))
+				}
+				break
+			}
+
+			if next.indent == 0 && !next.isDocMarker && self.src.ByteAt(next.contentPos) == b'%' {
+				self.AdvanceToLine(next)
+				for self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b'\n' {
+					self.AdvanceByte()
+				}
+				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'\n' {
+					self.AdvanceByte()
+				}
+				sawDirectives = true
+				continue
+			}
+
+			if next.isDocMarker {
+				self.pos = next.contentPos
+				self.line = next.line
+				self.col = 0
+				if IsDocStartAt(self.src, self.pos) {
+					if hasDoc {
+						return .Err(FormatLineErr(self.line, "multiple YAML documents found in stream; use ParseAll"))
+					}
+					self.ResetDocumentState()
+					sawDirectives = false
+					self.AdvanceCount(3) // '---'
+					result = try self.ParseDocAfterStartMarker()
+					hasDoc = true
+					continue
+				}
+				if IsDocEndAt(self.src, self.pos) {
+					if sawDirectives {
+						return .Err(FormatLineErr(self.line, "expected '---' after YAML directive before '...'"))
+					}
+					self.AdvanceCount(3) // '...'
+					_ = try self.ConsumeRestOfLine()
+					continue
+				}
+			}
+
+			if sawDirectives {
+				return .Err(FormatLineErr(next.line, "expected '---' after YAML directive"))
+			}
+			if hasDoc {
+				return .Err(FormatLineErr(next.line, "multiple YAML documents found in stream; use ParseAll"))
+			}
+			self.ResetDocumentState()
+			self.AdvanceToLine(next)
+			result = try self.ParseBareDocument(next.indent)
+			hasDoc = true
+		}
+
+		.Ok(result)
+	}
+
 	fun ParseStream(var self, allowMultiple: Bool) -> List[Value] ! YamlError {
 		let docs: List[Value] = List[Value].WithCapacity(1)
 		var sawDirectives = false
@@ -216,22 +282,14 @@ fun AssembleBlockScalarLines(lines: List[String], isFolded: Bool, chomp: ChompMo
 pub fun Parse(src: String) -> Value ! YamlError {
 	let clean = try PreprocessYamlInput(src)
 	var parser = YamlParser.New(clean)
-	let docs = try parser.ParseStream(false)
-	if docs.Len() == 0 {
-		return .Ok(.Null)
-	}
-	.Ok(docs[0])
+	parser.ParseSingleDocument()
 }
 
 /// Parses a single YAML 1.2 document from raw UTF-8 bytes into a `Value` AST (returns `Value.Null` for an empty document).
 pub fun ParseSlice(src: Slice[U8]) -> Value ! YamlError {
 	let clean = try PreprocessYamlSlice(src)
 	var parser = YamlParser.New(clean)
-	let docs = try parser.ParseStream(false)
-	if docs.Len() == 0 {
-		return .Ok(.Null)
-	}
-	.Ok(docs[0])
+	parser.ParseSingleDocument()
 }
 
 /// Parses a multi-document YAML 1.2 stream (`---` / `...`) into a `List[Value]`.

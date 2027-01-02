@@ -45,3 +45,6 @@ jobs:
 
       - name: Run tests
         run: lin test --no-cache
+
+      - name: Run tests (--opt speed)
+        run: lin test --no-cache --opt speed

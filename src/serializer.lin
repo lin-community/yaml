@@ -27,424 +27,63 @@ fun SortedMapKeys(m: Map[String, Value]) -> List[String] {
 	ks
 }
 
-fun FormatYamlFloat(f: F64) -> String {
-	let dst = List[U8].WithCapacity(32)
-	AppendYamlFloatToList(dst, f)
-	String.FromBytes(dst.AsSlice())
-}
-
-fun AppendYamlFixedDecimalToList(dst: List[U8], q: U64, fracDigits: I64, neg: Bool) {
-	if neg {
-		dst.Push(b'-')
-	}
-	var buf: Array[U8, 24] = [
-		0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
-		0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
-	]
-	var cur = q
-	var idx = 24
-	for cur > 0u64 {
-		idx -= 1
-		buf[idx] = (b'0' as U64 + cur % 10u64) as U8
-		cur = cur / 10u64
-	}
-	let dLen = 24 - idx
-	if dLen > fracDigits {
-		let intLen = dLen - fracDigits
-		let base = dst.Len()
-		dst.Reserve(dLen + 1)
-		fixed (dst) {
-			// SAFETY: `dst.Reserve(dLen + 1)` ensures capacity >= `base + dLen + 1`; `idx` in `[0, 24)`.
-			unsafe {
-				let dp = dst.AsPtr() + base
-				var i = 0
-				for i < intLen {
-					*(dp + i) = buf[idx + i]
-					i += 1
-				}
-				*(dp + intLen) = b'.'
-				var j = 0
-				for j < fracDigits {
-					*(dp + intLen + 1 + j) = buf[idx + intLen + j]
-					j += 1
-				}
-				dst.SetLen(base + dLen + 1)
+fun EstimateOutputCap(v: Value, depth: I64) -> I64 {
+	match v {
+		.Str(s) => s.Len() + 16
+		.Seq(xs) => {
+			let n = xs.Len()
+			if n == 0 {
+				return 8
 			}
-		}
-	} else {
-		let zeros = fracDigits - dLen
-		let total = 2 + zeros + dLen
-		let base = dst.Len()
-		dst.Reserve(total)
-		fixed (dst) {
-			// SAFETY: `dst.Reserve(total)` ensures capacity >= `base + total`; `idx` in `[0, 24)`.
-			unsafe {
-				let dp = dst.AsPtr() + base
-				*dp = b'0'
-				*(dp + 1) = b'.'
-				var z = 0
-				for z < zeros {
-					*(dp + 2 + z) = b'0'
-					z += 1
-				}
-				var i = 0
-				for i < dLen {
-					*(dp + 2 + zeros + i) = buf[idx + i]
-					i += 1
-				}
-				dst.SetLen(base + total)
+			if depth <= 0 {
+				return n * 48
 			}
-		}
-	}
-}
-
-fun AppendYamlFloatToList(dst: List[U8], f: F64) {
-	if f != f {
-		AppendRawStr(dst, ".nan")
-		return
-	}
-	let posInf = 1.0 / 0.0
-	let negInf = -1.0 / 0.0
-	if f == posInf {
-		AppendRawStr(dst, ".inf")
-		return
-	}
-	if f == negInf {
-		AppendRawStr(dst, "-.inf")
-		return
-	}
-	if f == 0.0 {
-		AppendRawStr(dst, f.ToString())
-		if dst.Len() > 0 && dst[dst.Len() - 1] == b'0' && (dst.Len() < 2 || dst[dst.Len() - 2] != b'.') {
-			AppendRawStr(dst, ".0")
-		}
-		return
-	}
-	let neg = f < 0.0
-	let mag = if neg { -f } else { f }
-
-	// Fast zero-alloc path for exact whole-number floats in [1, 1e15).
-	if mag >= 1.0 && mag < 1000000000000000.0 {
-		let iv = mag as U64
-		if iv as F64 == mag {
-			if neg {
-				dst.Push(b'-')
-			}
-			AppendU64ToList(dst, iv)
-			AppendRawStr(dst, ".0")
-			return
-		}
-	}
-
-	// Fast zero-alloc path for exact short decimals in [0.0001, 1e8) (1..6 fractional digits).
-	if mag >= 0.0001 && mag < 100000000.0 {
-		var k = 1
-		for k <= 6 {
-			let p10 = YAML_POW10_F64[k]
-			let q = (mag * p10 + 0.5) as U64
-			if q > 0u64 && q % 10u64 != 0u64 && q <= 9007199254740991u64 {
-				if q as F64 / p10 == mag {
-					AppendYamlFixedDecimalToList(dst, q, k, neg)
-					return
-				}
-			}
-			k += 1
-		}
-	}
-
-	let raw = f.ToString()
-	if raw == "inf" || raw == "+inf" {
-		AppendRawStr(dst, ".inf")
-		return
-	}
-	if raw == "-inf" {
-		AppendRawStr(dst, "-.inf")
-		return
-	}
-	if raw == "nan" || raw == "+nan" || raw == "-nan" {
-		AppendRawStr(dst, ".nan")
-		return
-	}
-	AppendRawStr(dst, raw)
-	let rn = raw.Len()
-	var hasDotOrExp = false
-	fixed (raw) {
-		// SAFETY: `raw` is pinned by `fixed`; `raw.AsPtr()` is valid for `[0, rn)`.
-		unsafe {
-			let rp = raw.AsPtr()
+			var total: I64 = 16
+			let sample = if n < 4 { n } else { 4 }
 			var i = 0
-			for i < rn {
-				let b = *(rp + i)
-				if b == b'.' || b == b'e' || b == b'E' {
-					hasDotOrExp = true
-					break
-				}
+			for i < sample {
+				total += EstimateOutputCap(xs[i], depth - 1)
 				i += 1
 			}
+			if n > sample {
+				total = total * n / sample
+			}
+			total
 		}
-	}
-	if !hasDotOrExp {
-		AppendRawStr(dst, ".0")
-	}
-}
-
-@NoGC
-fun IsYamlIndicatorStart(b: U8) -> Bool {
-	YAML_INDICATOR_START_LUT[b as I64] != 0u8
-}
-
-fun CanEmitBlockLiteral(s: String) -> Bool {
-	let n = s.Len()
-	if n == 0 {
-		return false
-	}
-	let first = s.ByteAt(0)
-	if first == b' ' || first == b'\t' || first == b'\n' {
-		return false
-	}
-	if n >= 2 && s.ByteAt(n - 1) == b'\n' && s.ByteAt(n - 2) == b'\n' {
-		return false
-	}
-	var hasNl = false
-	var ok = true
-	var nonAsciiIdx = n
-	fixed (s) {
-		// SAFETY: `s` is pinned by `fixed`; `s.AsPtr()` is valid for `[0, n)`.
-		unsafe {
-			let sp = s.AsPtr()
-			var i = 0
-			for i < n {
-				let b = *(sp + i)
-				if b == b'\n' {
-					hasNl = true
-				} else if b >= 0x80 as U8 {
-					if nonAsciiIdx == n {
-						nonAsciiIdx = i
-					}
-				} else if b != b'\t' && (b < 0x20 as U8 || b == 0x7F as U8) {
-					ok = false
+		.Map(m) => {
+			let n = m.Len()
+			if n == 0 {
+				return 8
+			}
+			if depth <= 0 {
+				return n * 48
+			}
+			var total: I64 = 16
+			var seen = 0
+			for k, cv in m {
+				total += k.Len() + 8 + EstimateOutputCap(cv, depth - 1)
+				seen += 1
+				if seen >= 8 {
 					break
 				}
-				i += 1
 			}
-		}
-	}
-	if !ok || !hasNl {
-		return false
-	}
-	if nonAsciiIdx < n && !s.Slice(nonAsciiIdx, n).IsValidUtf8() {
-		return false
-	}
-	true
-}
-
-// Single-pass optimistic fused key emitter: validates plain-key safety while copying directly into `dst`.
-fun EmitYamlKeyColonToList(dst: List[U8], k: String) {
-	let n = k.Len()
-	if n > 0 {
-		let first = k.ByteAt(0)
-		let last = k.ByteAt(n - 1)
-		if !IsHorizWs(first) && !IsHorizWs(last) && !IsYamlIndicatorStart(first) &&
-				last != b':' &&
-				!(first == b'-' && n >= 3 && k.ByteAt(1) == b'-' && k.ByteAt(2) == b'-') &&
-				!(first == b'.' && n >= 3 && k.ByteAt(1) == b'.' && k.ByteAt(2) == b'.') &&
-				!(n == 2 && first == b'<' && last == b'<') {
-			let base = dst.Len()
-			dst.Reserve(n + 2)
-			var ok = true
-			var nonAsciiIdx = n
-			fixed (dst, k) {
-				// SAFETY: `dst.Reserve(n + 2)` ensures capacity >= `base + n + 2`; both buffers pinned.
-				unsafe {
-					let dp = dst.AsPtr() + base
-					let kp = k.AsPtr()
-					var i = 0
-					for i < n {
-						let b = *(kp + i)
-						if YAML_PLAIN_KEY_FAST_LUT[b as I64] != 0u8 {
-							*(dp + i) = b
-							i += 1
-							continue
-						}
-						if b >= 0x80 as U8 {
-							if nonAsciiIdx == n {
-								nonAsciiIdx = i
-							}
-							*(dp + i) = b
-							i += 1
-							continue
-						}
-						if b == b'#' && (i == 0 || !IsHorizWs(*(kp + i - 1))) {
-							*(dp + i) = b
-							i += 1
-							continue
-						}
-						ok = false
-						break
-					}
-					if ok && nonAsciiIdx == n && CORE_SCHEMA_START_LUT[first as I64] == 0u8 {
-						*(dp + n) = b':'
-						dst.SetLen(base + n + 1)
-						return
-					}
-				}
+			if n > seen && seen > 0 {
+				total = total * n / seen
 			}
-			if ok {
-				var valid = true
-				if nonAsciiIdx < n && !k.Slice(nonAsciiIdx, n).IsValidUtf8() {
-					valid = false
-				}
-				if valid && CORE_SCHEMA_START_LUT[first as I64] != 0u8 {
-					valid = match ResolvePlainScalar(k) {
-						.Str(resolved) => resolved == k
-						_ => false
-					}
-				}
-				if valid {
-					// SAFETY: `dst.Reserve(n + 2)` already guaranteed capacity >= `base + n + 1` and bytes `[base, base+n)` are written.
-					unsafe {
-						dst.SetLen(base + n)
-					}
-					dst.Push(b':')
-					return
-				}
-			}
+			total
 		}
-	}
-	EmitDoubleQuotedYamlToList(dst, k)
-	dst.Push(b':')
-}
-
-fun EmitBlockLiteralStringToList(dst: List[U8], s: String, contentIndent: I64) {
-	let endsNl = s.Len() > 0 && s.ByteAt(s.Len() - 1) == b'\n'
-	if endsNl {
-		AppendRawStr(dst, "|\n")
-	} else {
-		AppendRawStr(dst, "|-\n")
-	}
-	let bodyEnd = if endsNl { s.Len() - 1 } else { s.Len() }
-	var lineStart = 0
-	for lineStart <= bodyEnd {
-		var nl = bodyEnd
-		if lineStart < bodyEnd {
-			fixed (s) {
-				// SAFETY: `s` is pinned by `fixed`; `lineStart` is in `[0, bodyEnd)`.
-				unsafe {
-					nl = FindByteSimdPtr(s.AsPtr(), lineStart, bodyEnd, b'\n')
-				}
-			}
-		}
-		if nl > lineStart {
-			AppendSpacesToList(dst, contentIndent)
-			AppendRawSubstr(dst, s, lineStart, nl)
-		}
-		dst.Push(b'\n')
-		if nl >= bodyEnd {
-			break
-		}
-		lineStart = nl + 1
+		_ => 16
 	}
 }
 
-// Single-pass optimistic fused string scalar emitter: checks plain safety & newline while copying into `dst`.
-fun EmitYamlStringScalarToList(dst: List[U8], s: String, blockContentIndent: I64) {
-	let n = s.Len()
-	if n == 0 {
-		AppendRawStr(dst, "\"\"\n")
-		return
+fun ClampInitCap(est: I64) -> I64 {
+	if est < 128 {
+		return 128
 	}
-	let first = s.ByteAt(0)
-	let last = s.ByteAt(n - 1)
-	if !IsHorizWs(first) && !IsHorizWs(last) && !IsYamlIndicatorStart(first) && last != b':' &&
-			!(first == b'-' && n >= 3 && s.ByteAt(1) == b'-' && s.ByteAt(2) == b'-') &&
-			!(first == b'.' && n >= 3 && s.ByteAt(1) == b'.' && s.ByteAt(2) == b'.') {
-		let base = dst.Len()
-		dst.Reserve(n + 1)
-		var ok = true
-		var sawNl = false
-		var nonAsciiIdx = n
-		fixed (dst, s) {
-			// SAFETY: `dst.Reserve(n + 1)` ensures capacity >= `base + n + 1`; both buffers pinned.
-			unsafe {
-				let dp = dst.AsPtr() + base
-				let sp = s.AsPtr()
-				var i = 0
-				for i < n {
-					let b = *(sp + i)
-					if YAML_PLAIN_VAL_FAST_LUT[b as I64] != 0u8 {
-						*(dp + i) = b
-						i += 1
-						continue
-					}
-					if b >= 0x80 as U8 {
-						if nonAsciiIdx == n {
-							nonAsciiIdx = i
-						}
-						*(dp + i) = b
-						i += 1
-						continue
-					}
-					if b == b':' {
-						if i + 1 < n && IsHorizWs(*(sp + i + 1)) {
-							ok = false
-							break
-						}
-						*(dp + i) = b
-						i += 1
-						continue
-					}
-					if b == b'#' {
-						if i > 0 && IsHorizWs(*(sp + i - 1)) {
-							ok = false
-							break
-						}
-						*(dp + i) = b
-						i += 1
-						continue
-					}
-					if b == b'\n' {
-						sawNl = true
-					}
-					ok = false
-					break
-				}
-				if ok && nonAsciiIdx == n && CORE_SCHEMA_START_LUT[first as I64] == 0u8 {
-					*(dp + n) = b'\n'
-					dst.SetLen(base + n + 1)
-					return
-				}
-			}
-		}
-		if ok {
-			var valid = true
-			if nonAsciiIdx < n && !s.Slice(nonAsciiIdx, n).IsValidUtf8() {
-				valid = false
-			}
-			if valid && CORE_SCHEMA_START_LUT[first as I64] != 0u8 {
-				valid = match ResolvePlainScalar(s) {
-					.Str(resolved) => resolved == s
-					_ => false
-				}
-			}
-			if valid {
-				// SAFETY: `dst.Reserve(n + 1)` already guaranteed capacity >= `base + n + 1` and bytes `[base, base+n)` are written.
-				unsafe {
-					dst.SetLen(base + n)
-				}
-				dst.Push(b'\n')
-				return
-			}
-		}
-		if sawNl && CanEmitBlockLiteral(s) {
-			EmitBlockLiteralStringToList(dst, s, blockContentIndent)
-			return
-		}
-	} else if CanEmitBlockLiteral(s) {
-		EmitBlockLiteralStringToList(dst, s, blockContentIndent)
-		return
+	if est > 65536 {
+		return 65536
 	}
-	EmitDoubleQuotedYamlToList(dst, s)
-	dst.Push(b'\n')
+	est
 }
 
 fun IsInlineYamlNode(v: Value) -> Bool {
@@ -489,7 +128,7 @@ fun EmitMapEntryToList(dst: List[U8], keyIndent: I64, seqFirst: Bool, k: String,
 		let base = dst.Len()
 		dst.Reserve(spCount + 2)
 		fixed (dst) {
-			// SAFETY: `dst.Reserve(spCount + 2)` ensures capacity >= `base + spCount + 2`.
+			// SAFETY: `dst` is pinned by `fixed`; `dst.Reserve(spCount + 2)` ensures capacity >= `base + spCount + 2` for byte writes.
 			unsafe {
 				let dp = dst.AsPtr() + base
 				var i = 0
@@ -519,13 +158,177 @@ fun EmitMapEntryToList(dst: List[U8], keyIndent: I64, seqFirst: Bool, k: String,
 	}
 }
 
-fun EmitBlockMapToList(dst: List[U8], m: Map[String, Value], indent: I64) {
+// Emits a `Map` in deterministic sorted-key order; zero heap allocations & zero hash lookups for `Len() <= 4`.
+fun EmitSortedBlockMapEntries(dst: List[U8], m: Map[String, Value], indent: I64, seqFirst: Bool) {
+	let n = m.Len()
+	if n == 0 {
+		return
+	}
+	if n == 1 {
+		for k, val in m {
+			EmitMapEntryToList(dst, indent, seqFirst, k, val)
+		}
+		return
+	}
+	if n == 2 {
+		var k0 = ""
+		var v0 = Value.Null
+		var k1 = ""
+		var v1 = Value.Null
+		var idx = 0
+		for k, val in m {
+			if idx == 0 {
+				k0 = k
+				v0 = val
+			} else {
+				k1 = k
+				v1 = val
+			}
+			idx += 1
+		}
+		if k0 > k1 {
+			EmitMapEntryToList(dst, indent, seqFirst, k1, v1)
+			EmitMapEntryToList(dst, indent, false, k0, v0)
+		} else {
+			EmitMapEntryToList(dst, indent, seqFirst, k0, v0)
+			EmitMapEntryToList(dst, indent, false, k1, v1)
+		}
+		return
+	}
+	if n == 3 {
+		var k0 = ""
+		var v0 = Value.Null
+		var k1 = ""
+		var v1 = Value.Null
+		var k2 = ""
+		var v2 = Value.Null
+		var idx = 0
+		for k, val in m {
+			if idx == 0 {
+				k0 = k
+				v0 = val
+			} else if idx == 1 {
+				k1 = k
+				v1 = val
+			} else {
+				k2 = k
+				v2 = val
+			}
+			idx += 1
+		}
+		if k0 > k1 {
+			let tk = k0
+			let tv = v0
+			k0 = k1
+			v0 = v1
+			k1 = tk
+			v1 = tv
+		}
+		if k1 > k2 {
+			let tk = k1
+			let tv = v1
+			k1 = k2
+			v1 = v2
+			k2 = tk
+			v2 = tv
+		}
+		if k0 > k1 {
+			let tk = k0
+			let tv = v0
+			k0 = k1
+			v0 = v1
+			k1 = tk
+			v1 = tv
+		}
+		EmitMapEntryToList(dst, indent, seqFirst, k0, v0)
+		EmitMapEntryToList(dst, indent, false, k1, v1)
+		EmitMapEntryToList(dst, indent, false, k2, v2)
+		return
+	}
+	if n == 4 {
+		var k0 = ""
+		var v0 = Value.Null
+		var k1 = ""
+		var v1 = Value.Null
+		var k2 = ""
+		var v2 = Value.Null
+		var k3 = ""
+		var v3 = Value.Null
+		var idx = 0
+		for k, val in m {
+			if idx == 0 {
+				k0 = k
+				v0 = val
+			} else if idx == 1 {
+				k1 = k
+				v1 = val
+			} else if idx == 2 {
+				k2 = k
+				v2 = val
+			} else {
+				k3 = k
+				v3 = val
+			}
+			idx += 1
+		}
+		if k0 > k1 {
+			let tk = k0
+			let tv = v0
+			k0 = k1
+			v0 = v1
+			k1 = tk
+			v1 = tv
+		}
+		if k2 > k3 {
+			let tk = k2
+			let tv = v2
+			k2 = k3
+			v2 = v3
+			k3 = tk
+			v3 = tv
+		}
+		if k0 > k2 {
+			let tk = k0
+			let tv = v0
+			k0 = k2
+			v0 = v2
+			k2 = tk
+			v2 = tv
+		}
+		if k1 > k3 {
+			let tk = k1
+			let tv = v1
+			k1 = k3
+			v1 = v3
+			k3 = tk
+			v3 = tv
+		}
+		if k1 > k2 {
+			let tk = k1
+			let tv = v1
+			k1 = k2
+			v1 = v2
+			k2 = tk
+			v2 = tv
+		}
+		EmitMapEntryToList(dst, indent, seqFirst, k0, v0)
+		EmitMapEntryToList(dst, indent, false, k1, v1)
+		EmitMapEntryToList(dst, indent, false, k2, v2)
+		EmitMapEntryToList(dst, indent, false, k3, v3)
+		return
+	}
 	let ks = SortedMapKeys(m)
+	var i = 0
 	for k in ks {
 		if let .Some(val) = m.Get(k) {
-			EmitMapEntryToList(dst, indent, false, k, val)
+			EmitMapEntryToList(dst, indent, seqFirst && i == 0, k, val)
+			i += 1
 		}
 	}
+}
+
+fun EmitBlockMapToList(dst: List[U8], m: Map[String, Value], indent: I64) {
+	EmitSortedBlockMapEntries(dst, m, indent, false)
 }
 
 fun EmitBlockSeqToList(dst: List[U8], items: List[Value], indent: I64) {
@@ -534,7 +337,7 @@ fun EmitBlockSeqToList(dst: List[U8], items: List[Value], indent: I64) {
 			let base = dst.Len()
 			dst.Reserve(indent + 2)
 			fixed (dst) {
-				// SAFETY: `dst.Reserve(indent + 2)` ensures capacity >= `base + indent + 2`.
+				// SAFETY: `dst` is pinned by `fixed`; `dst.Reserve(indent + 2)` ensures capacity >= `base + indent + 2` for byte writes.
 				unsafe {
 					let dp = dst.AsPtr() + base
 					var i = 0
@@ -550,20 +353,7 @@ fun EmitBlockSeqToList(dst: List[U8], items: List[Value], indent: I64) {
 			EmitInlineYamlNodeToList(dst, item, indent + 2)
 		} else {
 			match item {
-				.Map(m) => {
-					let ks = SortedMapKeys(m)
-					var idx = 0
-					for k in ks {
-						if let .Some(val) = m.Get(k) {
-							if idx == 0 {
-								EmitMapEntryToList(dst, indent + 2, true, k, val)
-							} else {
-								EmitMapEntryToList(dst, indent + 2, false, k, val)
-							}
-							idx += 1
-						}
-					}
-				}
+				.Map(m) => EmitSortedBlockMapEntries(dst, m, indent + 2, true)
 				.Seq(subSeq) => {
 					AppendSpacesToList(dst, indent)
 					AppendRawStr(dst, "-\n")
@@ -608,7 +398,7 @@ pub fun EmitAllInto(docs: List[Value], dst: List[U8]) -> I64 {
 
 /// Serializes a `Value` into clean, deterministic block YAML 1.2 text.
 pub fun Format(v: Value) -> String {
-	let dst = List[U8].WithCapacity(1024)
+	let dst = List[U8].WithCapacity(ClampInitCap(EstimateOutputCap(v, 3)))
 	EmitDocumentToList(dst, v)
 	String.FromBytes(dst.AsSlice())
 }

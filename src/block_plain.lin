@@ -1,0 +1,416 @@
+// --- Block Plain Scalars (Single-Line Fast Path & Multiline Continuation) ---
+
+def YamlParser {
+	fun ScanBlockPlainSegmentOnLine(var self) -> ScannedPlainSeg ! YamlError {
+		let segLine = self.line
+		let s = self.src
+		let n = s.Len()
+		let start = self.pos
+		var stop = start
+		var trimEnd = start
+		var badColon = false
+		var hadComment = false
+		var nextPos = start
+		var nextLine = self.line
+		var nextCol = self.col
+		fixed (s) {
+			// SAFETY: `s` is pinned for `fixed`; `start` is in `[0, n]` and `sp` is valid for `[0, n)`.
+			unsafe {
+				let sp = s.AsPtr()
+				stop = ScanPlainBlockLineSimdPtr(sp, start, n)
+				if stop < n && *(sp + stop) == b':' {
+					badColon = true
+				} else {
+					trimEnd = stop
+					for trimEnd > start && IsHorizWs(*(sp + trimEnd - 1)) {
+						trimEnd -= 1
+					}
+					if stop < n && *(sp + stop) == b'#' {
+						hadComment = true
+						let nl = FindByteSimdPtr(sp, stop + 1, n, b'\n')
+						if nl < n {
+							nextPos = nl + 1
+							nextLine += 1
+							nextCol = 0
+						} else {
+							nextPos = n
+							nextCol += n - start
+						}
+					} else if stop < n && *(sp + stop) == b'\n' {
+						nextPos = stop + 1
+						nextLine += 1
+						nextCol = 0
+					} else {
+						nextPos = n
+						nextCol += n - start
+					}
+				}
+			}
+		}
+		if badColon {
+			self.col += stop - start
+			self.pos = stop
+			return .Err(FormatLineErr(segLine, "unexpected ':' in unquoted plain scalar"))
+		}
+		self.pos = nextPos
+		self.line = nextLine
+		self.col = nextCol
+		.Ok(ScannedPlainSeg{ seg: s.Slice(start, trimEnd); hadComment: hadComment })
+	}
+
+	@Cold
+	fun ParseBlockPlainMultiline(
+		var self,
+		minIndent: I64,
+		firstSeg: String,
+		firstEmptyLines: I64,
+		firstContPos: I64,
+		firstContLine: I64,
+		firstContIndent: I64,
+	) -> String ! YamlError {
+		let s = self.src
+		let n = s.Len()
+		self.pos = firstContPos
+		self.line = firstContLine
+		self.col = firstContIndent
+		self.SkipHorizWs()
+		if self.TryScanBlockMappingKey() {
+			return .Err(FormatLineErr(self.line, "unexpected mapping entry inside multiline plain scalar"))
+		}
+		let secondScan = try self.ScanBlockPlainSegmentOnLine()
+		let builder = StringBuilder.WithCapacity(firstSeg.Len() + secondScan.seg.Len() + 16)
+		builder.Append(firstSeg)
+		if firstEmptyLines == 0 {
+			builder.AppendByte(b' ')
+		} else {
+			AppendNewlines(builder, firstEmptyLines)
+		}
+		builder.Append(secondScan.seg)
+		if secondScan.hadComment {
+			return .Ok(builder.Build())
+		}
+
+		for self.pos < n {
+			var p = self.pos
+			var curLine = self.line
+			var emptyLines = 0
+			var foundCont = false
+			var contIndent = 0
+			var tabErrLine: I64 = -1
+			var cacheValid = false
+			var cacheInfo = BlockLineInfo{
+				isEof: true
+				isDocMarker: false
+				indent: -1
+				contentPos: n
+				line: curLine
+			}
+
+			fixed (s) {
+				// SAFETY: `s` is pinned for `fixed`; `sp` is valid for `[0, n)` and all index reads are bounds-guarded.
+				unsafe {
+					let sp = s.AsPtr()
+					for p < n {
+						let b0 = *(sp + p)
+						if b0 == b'-' || b0 == b'.' {
+							if n - p >= 3 && *(sp + p + 1) == b0 && *(sp + p + 2) == b0 &&
+									(p + 3 >= n || *(sp + p + 3) == b' ' || *(sp + p + 3) == b'\t' ||
+									*(sp + p + 3) == b'\n') {
+								cacheValid = true
+								cacheInfo = BlockLineInfo{
+									isEof: false
+									isDocMarker: true
+									indent: 0
+									contentPos: p
+									line: curLine
+								}
+								break
+							}
+						}
+						let spStart = p
+						p = ScanSpacesSimdPtr(sp, p, n)
+						let spaces = p - spStart
+						if p >= n {
+							cacheValid = true
+							cacheInfo.line = curLine
+							break
+						}
+						let b = *(sp + p)
+						if b == b'\n' {
+							emptyLines += 1
+							p += 1
+							curLine += 1
+							continue
+						}
+						if b == b'#' {
+							break
+						}
+						if b == b'\t' {
+							var q = p + 1
+							for q < n && IsHorizWs(*(sp + q)) {
+								q += 1
+							}
+							if q >= n {
+								cacheValid = true
+								cacheInfo.line = curLine
+								break
+							}
+							let qb = *(sp + q)
+							if qb == b'\n' {
+								emptyLines += 1
+								p = q + 1
+								curLine += 1
+								continue
+							}
+							if qb == b'#' {
+								break
+							}
+							if spaces <= minIndent {
+								tabErrLine = curLine
+								break
+							}
+						}
+						if spaces <= minIndent {
+							cacheValid = true
+							cacheInfo = BlockLineInfo{
+								isEof: false
+								isDocMarker: false
+								indent: spaces
+								contentPos: p
+								line: curLine
+							}
+							break
+						}
+						if b == b'-' &&
+								(p + 1 >= n || *(sp + p + 1) == b' ' || *(sp + p + 1) == b'\t' || *(sp + p + 1) == b'\n') {
+							cacheValid = true
+							cacheInfo = BlockLineInfo{
+								isEof: false
+								isDocMarker: false
+								indent: spaces
+								contentPos: p
+								line: curLine
+							}
+							break
+						}
+						foundCont = true
+						contIndent = spaces
+						break
+					}
+				}
+			}
+
+			if tabErrLine >= 0 {
+				return .Err(FormatLineErr(tabErrLine, "tab character '\\t' cannot be used for indentation"))
+			}
+			if !foundCont {
+				if cacheValid {
+					self.peekFromPos = self.pos
+					self.peekInfo = cacheInfo
+				}
+				break
+			}
+
+			self.pos = p
+			self.line = curLine
+			self.col = contIndent
+			self.SkipHorizWs()
+			if self.TryScanBlockMappingKey() {
+				return .Err(FormatLineErr(self.line, "unexpected mapping entry inside multiline plain scalar"))
+			}
+
+			let nextScan = try self.ScanBlockPlainSegmentOnLine()
+			if emptyLines == 0 {
+				builder.AppendByte(b' ')
+			} else {
+				AppendNewlines(builder, emptyLines)
+			}
+			builder.Append(nextScan.seg)
+			if nextScan.hadComment {
+				break
+			}
+		}
+
+		.Ok(builder.Build())
+	}
+
+	// Single-pass fused scan for the common single-line block plain scalar + next-line indent lookahead.
+	// Delegates to `@Cold ParseBlockPlainMultiline` only when continuation lines exist.
+	fun ParseBlockPlainScalar(var self, minIndent: I64) -> String ! YamlError {
+		let segLine = self.line
+		let s = self.src
+		let n = s.Len()
+		let start = self.pos
+		var stop = start
+		var trimEnd = start
+		var badColon = false
+		var nextPos = start
+		var nextLine = self.line
+		var nextCol = self.col
+
+		var emptyLines = 0
+		var foundCont = false
+		var contPos = start
+		var contLine = self.line
+		var contIndent = 0
+		var tabErrLine: I64 = -1
+		var cacheValid = false
+		var cacheInfo = BlockLineInfo{
+			isEof: true
+			isDocMarker: false
+			indent: -1
+			contentPos: n
+			line: nextLine
+		}
+
+		fixed (s) {
+			// SAFETY: `s` is pinned for `fixed`; `sp` is valid for `[0, n)` and every offset read is guarded against `n`.
+			unsafe {
+				let sp = s.AsPtr()
+				stop = ScanPlainBlockLineSimdPtr(sp, start, n)
+				if stop < n && *(sp + stop) == b':' {
+					badColon = true
+				} else {
+					trimEnd = stop
+					for trimEnd > start && IsHorizWs(*(sp + trimEnd - 1)) {
+						trimEnd -= 1
+					}
+					if stop < n && *(sp + stop) == b'#' {
+						let nl = FindByteSimdPtr(sp, stop + 1, n, b'\n')
+						if nl < n {
+							nextPos = nl + 1
+							nextLine += 1
+							nextCol = 0
+						} else {
+							nextPos = n
+							nextCol += n - start
+						}
+					} else if stop < n && *(sp + stop) == b'\n' {
+						nextPos = stop + 1
+						nextLine += 1
+						nextCol = 0
+
+						// Look ahead at following line(s) in the same pin scope to populate peekInfo or detect multiline continuation.
+						var p = nextPos
+						var curLine = nextLine
+						cacheInfo.line = curLine
+						for p < n {
+							let b0 = *(sp + p)
+							if b0 == b'-' || b0 == b'.' {
+								if n - p >= 3 && *(sp + p + 1) == b0 && *(sp + p + 2) == b0 &&
+										(p + 3 >= n || *(sp + p + 3) == b' ' ||
+										*(sp + p + 3) == b'\t' || *(sp + p + 3) == b'\n') {
+									cacheValid = true
+									cacheInfo = BlockLineInfo{
+										isEof: false
+										isDocMarker: true
+										indent: 0
+										contentPos: p
+										line: curLine
+									}
+									break
+								}
+							}
+							let spStart = p
+							p = ScanSpacesSimdPtr(sp, p, n)
+							let spaces = p - spStart
+							if p >= n {
+								cacheValid = true
+								cacheInfo.line = curLine
+								break
+							}
+							let b = *(sp + p)
+							if b == b'\n' {
+								emptyLines += 1
+								p += 1
+								curLine += 1
+								continue
+							}
+							if b == b'#' {
+								break
+							}
+							if b == b'\t' {
+								var q = p + 1
+								for q < n && IsHorizWs(*(sp + q)) {
+									q += 1
+								}
+								if q >= n {
+									cacheValid = true
+									cacheInfo.line = curLine
+									break
+								}
+								let qb = *(sp + q)
+								if qb == b'\n' {
+									emptyLines += 1
+									p = q + 1
+									curLine += 1
+									continue
+								}
+								if qb == b'#' {
+									break
+								}
+								if spaces <= minIndent {
+									tabErrLine = curLine
+									break
+								}
+							}
+							if spaces <= minIndent {
+								cacheValid = true
+								cacheInfo = BlockLineInfo{
+									isEof: false
+									isDocMarker: false
+									indent: spaces
+									contentPos: p
+									line: curLine
+								}
+								break
+							}
+							if b == b'-' &&
+									(p + 1 >= n || *(sp + p + 1) == b' ' || *(sp + p + 1) == b'\t' ||
+									*(sp + p + 1) == b'\n') {
+								cacheValid = true
+								cacheInfo = BlockLineInfo{
+									isEof: false
+									isDocMarker: false
+									indent: spaces
+									contentPos: p
+									line: curLine
+								}
+								break
+							}
+							foundCont = true
+							contPos = p
+							contLine = curLine
+							contIndent = spaces
+							break
+						}
+					} else {
+						nextPos = n
+						nextCol += n - start
+					}
+				}
+			}
+		}
+
+		if badColon {
+			self.col += stop - start
+			self.pos = stop
+			return .Err(FormatLineErr(segLine, "unexpected ':' in unquoted plain scalar"))
+		}
+		self.pos = nextPos
+		self.line = nextLine
+		self.col = nextCol
+		if tabErrLine >= 0 {
+			return .Err(FormatLineErr(tabErrLine, "tab character '\\t' cannot be used for indentation"))
+		}
+		let firstSeg = s.Slice(start, trimEnd)
+		if !foundCont {
+			if cacheValid {
+				self.peekFromPos = self.pos
+				self.peekInfo = cacheInfo
+			}
+			return .Ok(firstSeg)
+		}
+		self.ParseBlockPlainMultiline(minIndent, firstSeg, emptyLines, contPos, contLine, contIndent)
+	}
+}

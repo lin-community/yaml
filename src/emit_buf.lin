@@ -1,0 +1,366 @@
+// --- Low-Level Byte-Buffer (`List[U8]`) Emitters & Quoted String Escapers ---
+
+import core.mem
+
+fun AppendRawStr(dst: List[U8], s: String) {
+	let n = s.Len()
+	if n == 0 {
+		return
+	}
+	let base = dst.Len()
+	dst.Reserve(n)
+	fixed (dst, s) {
+		// SAFETY: `dst` and `s` are pinned by `fixed`; `dst.Reserve(n)` ensures capacity >= `base + n` with 1-byte alignment.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			let sp = s.AsPtr()
+			if n <= 16 {
+				var i = 0
+				for i < n {
+					*(dp + i) = *(sp + i)
+					i += 1
+				}
+			} else {
+				mem.Copy(dp, sp, n)
+			}
+			dst.SetLen(base + n)
+		}
+	}
+}
+
+fun AppendRawSubstr(dst: List[U8], s: String, start: I64, end: I64) {
+	let n = end - start
+	if n <= 0 {
+		return
+	}
+	let base = dst.Len()
+	dst.Reserve(n)
+	fixed (dst, s) {
+		// SAFETY: `dst` and `s` are pinned by `fixed`; `dst.Reserve(n)` ensures capacity >= `base + n` and `[start, end)` is within `s`.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			let sp = s.AsPtr() + start
+			if n <= 16 {
+				var i = 0
+				for i < n {
+					*(dp + i) = *(sp + i)
+					i += 1
+				}
+			} else {
+				mem.Copy(dp, sp, n)
+			}
+			dst.SetLen(base + n)
+		}
+	}
+}
+
+fun AppendSpacesToList(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	let base = dst.Len()
+	dst.Reserve(count)
+	fixed (dst) {
+		// SAFETY: `dst` is pinned by `fixed`; `dst.Reserve(count)` ensures capacity >= `base + count` for byte writes.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			if count <= 16 {
+				var i = 0
+				for i < count {
+					*(dp + i) = b' '
+					i += 1
+				}
+			} else {
+				mem.Set(dp, b' ', count)
+			}
+			dst.SetLen(base + count)
+		}
+	}
+}
+
+fun AppendNewlinesToList(dst: List[U8], count: I64) {
+	if count <= 0 {
+		return
+	}
+	let base = dst.Len()
+	dst.Reserve(count)
+	fixed (dst) {
+		// SAFETY: `dst` is pinned by `fixed`; `dst.Reserve(count)` ensures capacity >= `base + count` for byte writes.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			var i = 0
+			for i < count {
+				*(dp + i) = b'\n'
+				i += 1
+			}
+			dst.SetLen(base + count)
+		}
+	}
+}
+
+fun AppendCharUtf8(dst: List[U8], ch: Char) {
+	let cp = ch.Code() as U32
+	if cp < 0x80u32 {
+		dst.Push(cp as U8)
+	} else if cp < 0x800u32 {
+		dst.Push((0xC0u32 | (cp >> 6u32)) as U8)
+		dst.Push((0x80u32 | (cp & 0x3Fu32)) as U8)
+	} else if cp < 0x10000u32 {
+		dst.Push((0xE0u32 | (cp >> 12u32)) as U8)
+		dst.Push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)) as U8)
+		dst.Push((0x80u32 | (cp & 0x3Fu32)) as U8)
+	} else {
+		dst.Push((0xF0u32 | (cp >> 18u32)) as U8)
+		dst.Push((0x80u32 | ((cp >> 12u32) & 0x3Fu32)) as U8)
+		dst.Push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)) as U8)
+		dst.Push((0x80u32 | (cp & 0x3Fu32)) as U8)
+	}
+}
+
+fun AppendU64ToList(dst: List[U8], v: U64) {
+	if v == 0u64 {
+		dst.Push(b'0')
+		return
+	}
+	var buf: Array[U8, 24] = [
+		0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+		0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	]
+	var cur = v
+	var idx = 24
+	for cur > 0u64 {
+		idx -= 1
+		buf[idx] = (b'0' as U64 + cur % 10u64) as U8
+		cur = cur / 10u64
+	}
+	let n = 24 - idx
+	let base = dst.Len()
+	dst.Reserve(n)
+	fixed (dst) {
+		// SAFETY: `dst` is pinned by `fixed`; `dst.Reserve(n)` ensures capacity >= `base + n` and `idx` is in `[0, 24)`.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			var i = 0
+			for i < n {
+				*(dp + i) = buf[idx + i]
+				i += 1
+			}
+			dst.SetLen(base + n)
+		}
+	}
+}
+
+fun AppendI64ToList(dst: List[U8], v: I64) {
+	if v == 0 {
+		dst.Push(b'0')
+		return
+	}
+	var mag: U64 = 0u64
+	if v < 0 {
+		dst.Push(b'-')
+		if v == 0x8000000000000000u64 as I64 {
+			mag = 0x8000000000000000u64
+		} else {
+			mag = (0 - v) as U64
+		}
+	} else {
+		mag = v as U64
+	}
+	AppendU64ToList(dst, mag)
+}
+
+@Cold
+fun EmitDoubleQuotedYamlSlowToList(dst: List[U8], s: String, firstEsc: I64) {
+	let n = s.Len()
+	dst.Reserve(n - firstEsc + 8)
+	var segStart = firstEsc
+	var pos = firstEsc
+	for pos < n {
+		if pos > segStart {
+			AppendRawSubstr(dst, s, segStart, pos)
+		}
+		let b = s.ByteAt(pos)
+		if b == 0 as U8 {
+			AppendRawStr(dst, "\\0")
+		} else if b == 0x07 as U8 {
+			AppendRawStr(dst, "\\a")
+		} else if b == 0x08 as U8 {
+			AppendRawStr(dst, "\\b")
+		} else if b == b'\t' {
+			AppendRawStr(dst, "\\t")
+		} else if b == b'\n' {
+			AppendRawStr(dst, "\\n")
+		} else if b == 0x0B as U8 {
+			AppendRawStr(dst, "\\v")
+		} else if b == 0x0C as U8 {
+			AppendRawStr(dst, "\\f")
+		} else if b == b'\r' {
+			AppendRawStr(dst, "\\r")
+		} else if b == 0x1B as U8 {
+			AppendRawStr(dst, "\\e")
+		} else if b == b'"' {
+			AppendRawStr(dst, #"\""#)
+		} else if b == b'\\' {
+			AppendRawStr(dst, #"\\"#)
+		} else {
+			let v = b as I64
+			AppendRawStr(dst, "\\x")
+			dst.Push(YAML_HEX_UPPER[(v >> 4) & 15])
+			dst.Push(YAML_HEX_UPPER[v & 15])
+		}
+		segStart = pos + 1
+		if segStart >= n {
+			break
+		}
+		fixed (s) {
+			// SAFETY: `s` is pinned for `fixed`; `segStart` is in `[0, n)` and `s.AsPtr()` is valid for `[0, n)`.
+			unsafe {
+				pos = ScanQuoteEscapeSimdPtr(s.AsPtr(), segStart, n)
+			}
+		}
+	}
+	if n > segStart {
+		AppendRawSubstr(dst, s, segStart, n)
+	}
+	dst.Push(b'"')
+}
+
+fun EmitDoubleQuotedYamlToList(dst: List[U8], s: String) {
+	let n = s.Len()
+	let base = dst.Len()
+	dst.Reserve(n + 2)
+	var firstEsc = n
+	fixed (dst, s) {
+		// SAFETY: `dst` and `s` are pinned by `fixed`; `dst.Reserve(n + 2)` ensures capacity >= `base + n + 2` and `sp` is valid for `[0, n)`.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			let sp = s.AsPtr()
+			*dp = b'"'
+			if n < 16 {
+				var i = 0
+				for i < n {
+					let b = *(sp + i)
+					if b < 0x20 as U8 || b == 0x7F as U8 || b == b'"' || b == b'\\' {
+						firstEsc = i
+						break
+					}
+					*(dp + 1 + i) = b
+					i += 1
+				}
+				if firstEsc == n {
+					*(dp + 1 + n) = b'"'
+					dst.SetLen(base + n + 2)
+					return
+				}
+				dst.SetLen(base + 1 + firstEsc)
+			} else {
+				firstEsc = ScanQuoteEscapeSimdPtr(sp, 0, n)
+				if firstEsc == n {
+					mem.Copy(dp + 1, sp, n)
+					*(dp + 1 + n) = b'"'
+					dst.SetLen(base + n + 2)
+					return
+				}
+				if firstEsc > 0 {
+					mem.Copy(dp + 1, sp, firstEsc)
+				}
+				dst.SetLen(base + 1 + firstEsc)
+			}
+		}
+	}
+	EmitDoubleQuotedYamlSlowToList(dst, s, firstEsc)
+}
+
+@Cold
+fun EmitJsonQuotedSlowToList(dst: List[U8], s: String, firstEsc: I64) {
+	let n = s.Len()
+	dst.Reserve(n - firstEsc + 8)
+	var segStart = firstEsc
+	var pos = firstEsc
+	for pos < n {
+		if pos > segStart {
+			AppendRawSubstr(dst, s, segStart, pos)
+		}
+		let b = s.ByteAt(pos)
+		if b == b'"' {
+			AppendRawStr(dst, #"\""#)
+		} else if b == b'\\' {
+			AppendRawStr(dst, #"\\"#)
+		} else if b == 0x08 as U8 {
+			AppendRawStr(dst, "\\b")
+		} else if b == 0x0C as U8 {
+			AppendRawStr(dst, "\\f")
+		} else if b == b'\n' {
+			AppendRawStr(dst, "\\n")
+		} else if b == b'\r' {
+			AppendRawStr(dst, "\\r")
+		} else if b == b'\t' {
+			AppendRawStr(dst, "\\t")
+		} else {
+			let v = b as I64
+			AppendRawStr(dst, "\\u00")
+			dst.Push(YAML_HEX_LOWER[(v >> 4) & 15])
+			dst.Push(YAML_HEX_LOWER[v & 15])
+		}
+		segStart = pos + 1
+		if segStart >= n {
+			break
+		}
+		fixed (s) {
+			// SAFETY: `s` is pinned for `fixed`; `segStart` is in `[0, n)` and `s.AsPtr()` is valid for `[0, n)`.
+			unsafe {
+				pos = ScanJsonEscapeSimdPtr(s.AsPtr(), segStart, n)
+			}
+		}
+	}
+	if n > segStart {
+		AppendRawSubstr(dst, s, segStart, n)
+	}
+	dst.Push(b'"')
+}
+
+fun EmitJsonQuotedToList(dst: List[U8], s: String) {
+	let n = s.Len()
+	let base = dst.Len()
+	dst.Reserve(n + 2)
+	var firstEsc = n
+	fixed (dst, s) {
+		// SAFETY: `dst` and `s` are pinned by `fixed`; `dst.Reserve(n + 2)` ensures capacity >= `base + n + 2` and `sp` is valid for `[0, n)`.
+		unsafe {
+			let dp = dst.AsPtr() + base
+			let sp = s.AsPtr()
+			*dp = b'"'
+			if n < 16 {
+				var i = 0
+				for i < n {
+					let b = *(sp + i)
+					if b < 0x20 as U8 || b == b'"' || b == b'\\' {
+						firstEsc = i
+						break
+					}
+					*(dp + 1 + i) = b
+					i += 1
+				}
+				if firstEsc == n {
+					*(dp + 1 + n) = b'"'
+					dst.SetLen(base + n + 2)
+					return
+				}
+				dst.SetLen(base + 1 + firstEsc)
+			} else {
+				firstEsc = ScanJsonEscapeSimdPtr(sp, 0, n)
+				if firstEsc == n {
+					mem.Copy(dp + 1, sp, n)
+					*(dp + 1 + n) = b'"'
+					dst.SetLen(base + n + 2)
+					return
+				}
+				if firstEsc > 0 {
+					mem.Copy(dp + 1, sp, firstEsc)
+				}
+				dst.SetLen(base + 1 + firstEsc)
+			}
+		}
+	}
+	EmitJsonQuotedSlowToList(dst, s, firstEsc)
+}

@@ -1,0 +1,236 @@
+// --- Block Mapping Key Lookahead & Block Plain Scalars ---
+
+def YamlParser {
+	// Fast single-pass scan & consume for common simple bare block mapping keys (no anchor/tag/quotes).
+	// Returns `.Some(key)` and advances `self.pos` past `:` when matched; leaves cursor unchanged otherwise.
+	fun TryFastSimpleBlockMappingKey(var self) -> ?String {
+		let s = self.src
+		let n = s.Len()
+		let start = self.pos
+		if start >= n {
+			return .None
+		}
+		let b0 = s.ByteAt(start)
+		// Reject indicators, whitespace, quotes, anchors, tags, merge '<', or numeric/tilde starts.
+		// Keys starting with n/N/t/T/f/F are checked after scanning so common keys like `name:` and `tier:` stay on the fast path.
+		if b0 <= 0x20 as U8 || YAML_INDICATOR_START_LUT[b0 as I64] != 0u8 || b0 == b'<' ||
+				b0 == b'~' || b0 == b'+' || b0 == b'.' || (b0 >= b'0' && b0 <= b'9') {
+			return .None
+		}
+		var colonPos: I64 = -1
+		var keyEnd: I64 = -1
+		fixed (s) {
+			// SAFETY: `s` is pinned for `fixed`; `start` is in `[0, n)` and `sp` is valid for `[0, n)`.
+			unsafe {
+				let sp = s.AsPtr()
+				let stop = ScanPlainBlockLineSimdPtr(sp, start, n)
+				if stop < n && *(sp + stop) == b':' {
+					colonPos = stop
+					var ke = stop
+					for ke > start && IsHorizWs(*(sp + ke - 1)) {
+						ke -= 1
+					}
+					keyEnd = ke
+				}
+			}
+		}
+		if colonPos < 0 {
+			return .None
+		}
+		let keyLen = keyEnd - start
+		if (keyLen == 4 || keyLen == 5) &&
+				(b0 == b'n' || b0 == b'N' || b0 == b't' || b0 == b'T' || b0 == b'f' || b0 == b'F') {
+			let cand = s.Slice(start, keyEnd)
+			if cand == "Null" || cand == "NULL" || cand == "True" || cand == "TRUE" ||
+					cand == "False" || cand == "FALSE" {
+				return .None
+			}
+			self.col += colonPos + 1 - start
+			self.pos = colonPos + 1
+			return .Some(cand)
+		}
+		self.col += colonPos + 1 - start
+		self.pos = colonPos + 1
+		.Some(s.Slice(start, keyEnd))
+	}
+
+	fun TryScanBlockMappingKey(self) -> Bool {
+		let s = self.src
+		let n = s.Len()
+		var p = self.pos
+		if p >= n {
+			return false
+		}
+		var matched = false
+		fixed (s) {
+			// SAFETY: `s` is pinned for `fixed`; `sp` is valid for `[0, n)` and all index reads are guarded by `p < n` / `p + 1 < n`.
+			unsafe {
+				let sp = s.AsPtr()
+				// Skip optional inline node properties (&anchor / !tag) on the same line
+				var propErr = false
+				for p < n {
+					let pb = *(sp + p)
+					if pb == b'&' {
+						p += 1
+						let st = p
+						for p < n && !IsHorizWs(*(sp + p)) && *(sp + p) != b'\n' && !IsFlowIndicator(*(sp + p)) {
+							p += 1
+						}
+						if p == st {
+							propErr = true
+							break
+						}
+						for p < n && IsHorizWs(*(sp + p)) {
+							p += 1
+						}
+						continue
+					}
+					if pb == b'!' {
+						p += 1
+						if p < n && *(sp + p) == b'<' {
+							p += 1
+							for p < n && *(sp + p) != b'>' && *(sp + p) != b'\n' {
+								p += 1
+							}
+							if p >= n || *(sp + p) != b'>' {
+								propErr = true
+								break
+							}
+							p += 1
+						} else {
+							for p < n && !IsHorizWs(*(sp + p)) && *(sp + p) != b'\n' && !IsFlowIndicator(*(sp + p)) {
+								p += 1
+							}
+						}
+						for p < n && IsHorizWs(*(sp + p)) {
+							p += 1
+						}
+						continue
+					}
+					break
+				}
+				if !propErr && p < n {
+					let b0 = *(sp + p)
+					if b0 == b'\n' || b0 == b'#' || b0 == b'|' || b0 == b'>' || b0 == b'[' || b0 == b'{' {
+						matched = false
+					} else if b0 == b'-' &&
+							(p + 1 >= n || *(sp + p + 1) == b' ' || *(sp + p + 1) == b'\t' || *(sp + p + 1) == b'\n') {
+						matched = false
+					} else if b0 == b'?' &&
+							(p + 1 >= n || *(sp + p + 1) == b' ' || *(sp + p + 1) == b'\t' || *(sp + p + 1) == b'\n') {
+						matched = true
+					} else if b0 == b'"' {
+						p += 1
+						for p < n {
+							p = ScanDoubleQuotedSimdPtr(sp, p, n)
+							if p >= n {
+								break
+							}
+							let c = *(sp + p)
+							if c == b'\n' {
+								break
+							}
+							if c == b'\\' {
+								if p + 1 >= n || *(sp + p + 1) == b'\n' {
+									break
+								}
+								p += 2
+								continue
+							}
+							p += 1
+							for p < n && IsHorizWs(*(sp + p)) {
+								p += 1
+							}
+							matched = p < n && *(sp + p) == b':'
+							break
+						}
+					} else if b0 == b'\'' {
+						p += 1
+						for p < n {
+							p = ScanSingleQuotedSimdPtr(sp, p, n)
+							if p >= n {
+								break
+							}
+							let c = *(sp + p)
+							if c == b'\n' {
+								break
+							}
+							if p + 1 < n && *(sp + p + 1) == b'\'' {
+								p += 2
+								continue
+							}
+							p += 1
+							for p < n && IsHorizWs(*(sp + p)) {
+								p += 1
+							}
+							matched = p < n && *(sp + p) == b':'
+							break
+						}
+					} else {
+						let stop = ScanPlainBlockLineSimdPtr(sp, p, n)
+						matched = stop < n && *(sp + stop) == b':'
+					}
+				}
+			}
+		}
+		matched
+	}
+
+	fun ParseBlockMappingKey(var self) -> ParsedKey ! YamlError {
+		let keyLine = self.line
+		let props = try self.ParseNodeProps(false)
+		_ = try self.StartAnchor(props.anchor, keyLine)
+
+		var keyVal = Value.Null
+		var isQuoted = false
+		let s = self.src
+		let n = s.Len()
+
+		if self.pos < n && s.ByteAt(self.pos) == b'"' {
+			isQuoted = true
+			let sv = try self.ParseDoubleQuoted(-1)
+			keyVal = try ApplyScalarTag(sv, false, props.tag, keyLine)
+		} else if self.pos < n && s.ByteAt(self.pos) == b'\'' {
+			isQuoted = true
+			let sv = try self.ParseSingleQuoted(-1)
+			keyVal = try ApplyScalarTag(sv, false, props.tag, keyLine)
+		} else if self.pos < n && s.ByteAt(self.pos) == b'*' {
+			if props.tag != "" {
+				return .Err(FormatLineErr(keyLine, "alias node cannot have a tag"))
+			}
+			keyVal = try self.ParseAlias(false, 0)
+		} else {
+			let start = self.pos
+			var stop = start
+			var trimEnd = start
+			fixed (s) {
+				// SAFETY: `s` is pinned for `fixed`; `start` is in `[0, n]` and `sp` is valid for `[0, n)`.
+				unsafe {
+					let sp = s.AsPtr()
+					stop = ScanPlainBlockLineSimdPtr(sp, start, n)
+					trimEnd = stop
+					for trimEnd > start && IsHorizWs(*(sp + trimEnd - 1)) {
+						trimEnd -= 1
+					}
+				}
+			}
+			self.col += stop - start
+			self.pos = stop
+			let rawKey = s.Slice(start, trimEnd)
+			if props.tag == "!!str" || props.tag == "!" || props.tag == "!<tag:yaml.org,2002:str>" {
+				isQuoted = true
+			}
+			keyVal = try ApplyScalarTag(rawKey, true, props.tag, keyLine)
+		}
+
+		self.FinishAnchor(props.anchor, keyVal)
+		self.SkipHorizWs()
+		if self.pos >= n || s.ByteAt(self.pos) != b':' {
+			return .Err(FormatLineErr(keyLine, "expected ':' after mapping key"))
+		}
+		self.pos += 1
+		self.col += 1
+		let keyStr = try ScalarValueToKeyString(keyVal, keyLine)
+		.Ok(ParsedKey{ key: keyStr; isQuoted: isQuoted })
+	}
+}

@@ -1,5 +1,4 @@
 import core.bits
-import core.mem
 import core.simd
 
 // Exact IEEE-754 double-precision powers of 10 from 10^0 through 10^22 (all 23 are exact in binary64).
@@ -35,14 +34,7 @@ const CORE_SCHEMA_START_LUT: Array[U8, 256] = [
 	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
 ]
 
-// '+', '-', '.'
-// '0'..'9'
-// 'F', 'N'
-// 'T'
-// 'f', 'n'
-// 't', '~'
-
-// 256-entry LUT: 1 for YAML indicator start bytes.
+// 256-entry LUT: 1 for YAML indicator start bytes (! " # % & ' * , - : > ? @ [ ] ` { | }).
 const YAML_INDICATOR_START_LUT: Array[U8, 256] = [
 	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
 	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 0u8, 1u8,
@@ -59,13 +51,6 @@ const YAML_INDICATOR_START_LUT: Array[U8, 256] = [
 	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
 	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
 ]
-
-// ! " # % & ' * , -
-// : > ?
-// @
-// [ ]
-// `
-// { | }
 
 // 256-entry LUT: 1 for printable ASCII bytes always safe inside an unquoted YAML plain key
 // (0x20..0x7E excluding ':', '#', ',', '[', ']', '{', '}').
@@ -86,13 +71,6 @@ const YAML_PLAIN_KEY_FAST_LUT: Array[U8, 256] = [
 	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
 ]
 
-// ' '..'/', excl '#', ','
-// '0'..'?', excl ':'
-// '@ '..'O'
-// 'P'..'_' excl '[', ']'
-// '`'..'o'
-// 'p'..0x7F excl '{', '}', DEL
-
 // 256-entry LUT: 1 for printable ASCII bytes always safe inside an unquoted YAML plain value
 // (0x20..0x7E excluding ':', '#').
 const YAML_PLAIN_VAL_FAST_LUT: Array[U8, 256] = [
@@ -112,15 +90,11 @@ const YAML_PLAIN_VAL_FAST_LUT: Array[U8, 256] = [
 	0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
 ]
 
-// ' '..'/', excl '#'
-// '0'..'?', excl ':'
-// 'p'..0x7E, excl DEL
-
-// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+// SAFETY: caller pins `sp` valid for `[0, n)` with `0 <= pos <= n`; byte reads/unaligned `U8x16.Load` stay in-bounds.
 @NoGC
 unsafe fun FindByteSimdPtr(sp: *U8, pos: I64, n: I64, target: U8) -> I64 {
 	var p = pos
-	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	// SAFETY: caller pins `sp` for `[0, n)` with `0 <= pos <= n`; SIMD loop requires `p + 16 <= n` and tail requires `p < n`.
 	unsafe {
 		if n - p >= 16 {
 			let vt = simd.U8x16.Splat(target)
@@ -142,11 +116,11 @@ unsafe fun FindByteSimdPtr(sp: *U8, pos: I64, n: I64, target: U8) -> I64 {
 	n
 }
 
-// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+// SAFETY: caller pins `sp` valid for `[0, n)` with `0 <= pos <= n`; byte reads/unaligned `U8x16.Load` stay in-bounds.
 @NoGC
 unsafe fun ScanSpacesSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	var p = pos
-	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	// SAFETY: caller pins `sp` for `[0, n)` with `0 <= pos <= n`; SIMD loop requires `p + 16 <= n` and tail requires `p < n`.
 	unsafe {
 		if n - p >= 16 && *(sp + p) == b' ' {
 			let vSp = simd.U8x16.Splat(b' ')
@@ -165,11 +139,11 @@ unsafe fun ScanSpacesSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	p
 }
 
-// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+// SAFETY: caller pins `sp` valid for `[0, n)` with `0 <= pos <= n`; byte reads/unaligned `U8x16.Load` stay in-bounds.
 @NoGC
 unsafe fun ScanDoubleQuotedSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	var p = pos
-	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	// SAFETY: caller pins `sp` for `[0, n)` with `0 <= pos <= n`; SIMD loop requires `p + 16 <= n` and tail requires `p < n`.
 	unsafe {
 		if n - p >= 16 {
 			let vQ = simd.U8x16.Splat(b'"')
@@ -195,11 +169,11 @@ unsafe fun ScanDoubleQuotedSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	n
 }
 
-// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+// SAFETY: caller pins `sp` valid for `[0, n)` with `0 <= pos <= n`; byte reads/unaligned `U8x16.Load` stay in-bounds.
 @NoGC
 unsafe fun ScanSingleQuotedSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	var p = pos
-	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	// SAFETY: caller pins `sp` for `[0, n)` with `0 <= pos <= n`; SIMD loop requires `p + 16 <= n` and tail requires `p < n`.
 	unsafe {
 		if n - p >= 16 {
 			let vQ = simd.U8x16.Splat(b'\'')
@@ -224,12 +198,12 @@ unsafe fun ScanSingleQuotedSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	n
 }
 
-// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+// SAFETY: caller pins `sp` valid for `[0, n)` with `0 <= pos <= n`; all lookbehind (`idx > pos`) and lookahead (`idx + 1 < n`) reads stay in `[0, n)`.
 // Scans a block-mode plain line until `\n`, ` #` comment, or `: ` / `:\n` / `:EOF` mapping separator.
 @NoGC
 unsafe fun ScanPlainBlockLineSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	var p = pos
-	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	// SAFETY: caller pins `sp` for `[0, n)` with `0 <= pos <= n`; SIMD reads `[p, p+16)` and neighbor checks are bounds-guarded.
 	unsafe {
 		if n - p >= 16 {
 			let vNl = simd.U8x16.Splat(b'\n')
@@ -293,12 +267,12 @@ unsafe fun ScanPlainBlockLineSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	n
 }
 
-// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
-// Scans a flow-mode plain scalar segment until `\n`, flow indicator (`,[]{} `), ` #`, or flow colon sep.
+// SAFETY: caller pins `sp` valid for `[0, n)` with `0 <= pos <= n`; all lookbehind (`idx > pos`) and lookahead (`idx + 1 < n`) reads stay in `[0, n)`.
+// Scans a flow-mode plain scalar segment until `\n`, flow indicator (`,[]{}`), ` #`, or flow colon sep.
 @NoGC
 unsafe fun ScanFlowPlainSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	var p = pos
-	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	// SAFETY: caller pins `sp` for `[0, n)` with `0 <= pos <= n`; SIMD reads `[p, p+16)` and neighbor checks are bounds-guarded.
 	unsafe {
 		if n - p >= 16 {
 			let vNl = simd.U8x16.Splat(b'\n')
@@ -366,11 +340,11 @@ unsafe fun ScanFlowPlainSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	n
 }
 
-// SAFETY: caller guarantees `sp` is valid for `[0, n)`.
+// SAFETY: caller pins `sp` valid for `[0, n)`; 64-byte/16-byte unaligned SIMD loads and byte tail stay within `[0, n)`.
 @NoGC
 unsafe fun FindNonAsciiSimdPtr(sp: *U8, n: I64) -> I64 {
 	var p = 0
-	// SAFETY: caller guarantees `sp` is valid for `[0, n)`.
+	// SAFETY: caller pins `sp` for `[0, n)`; loop guards `p + 64 <= n`, `p + 16 <= n`, and `p < n` prevent OOB reads.
 	unsafe {
 		if n >= 16 {
 			let vHi = simd.U8x16.Splat(0x80 as U8)
@@ -412,7 +386,7 @@ fun IsValidUtf8Fast(s: String) -> Bool {
 	}
 	var nonAscii = n
 	fixed (s) {
-		// SAFETY: `s` is pinned by `fixed`; `s.AsPtr()` is valid for `[0, n)`.
+		// SAFETY: `s` is pinned for the lifetime of `fixed`; `s.AsPtr()` is valid for `[0, n)` with 1-byte alignment.
 		unsafe {
 			nonAscii = FindNonAsciiSimdPtr(s.AsPtr(), n)
 		}
@@ -431,7 +405,7 @@ fun IsValidUtf8SliceFast(src: Slice[U8]) -> Bool {
 	}
 	var ok = true
 	fixed (src) {
-		// SAFETY: `src` is pinned by `fixed`; `src.AsPtr()` is valid for `[0, n)`.
+		// SAFETY: `src` is pinned for `fixed`; `sp` is valid for `[0, n)` and every multi-byte read checks `p + k < n`.
 		unsafe {
 			let sp = src.AsPtr()
 			var p = FindNonAsciiSimdPtr(sp, n)
@@ -491,12 +465,12 @@ fun IsValidUtf8SliceFast(src: Slice[U8]) -> Bool {
 	ok
 }
 
-// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
-// Scans for YAML/JSON double-quoted escape characters (`< 0x20`, `0x7F`, `"`, `\`).
+// SAFETY: caller pins `sp` valid for `[0, n)` with `0 <= pos <= n`; byte reads/unaligned `U8x16.Load` stay in-bounds.
+// Scans for YAML double-quoted escape characters (`< 0x20`, `0x7F`, `"`, `\`).
 @NoGC
 unsafe fun ScanQuoteEscapeSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	var p = pos
-	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	// SAFETY: caller pins `sp` for `[0, n)` with `0 <= pos <= n`; SIMD loop requires `p + 16 <= n` and tail requires `p < n`.
 	unsafe {
 		if n - p >= 16 {
 			let vCtrl = simd.U8x16.Splat(0x1F as U8)
@@ -523,12 +497,12 @@ unsafe fun ScanQuoteEscapeSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	n
 }
 
-// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+// SAFETY: caller pins `sp` valid for `[0, n)` with `0 <= pos <= n`; byte reads/unaligned `U8x16.Load` stay in-bounds.
 // Scans for JSON escape characters (`< 0x20`, `"`, `\`).
 @NoGC
 unsafe fun ScanJsonEscapeSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 	var p = pos
-	// SAFETY: caller guarantees `sp` is valid for `[0, n)` and `0 <= pos <= n`.
+	// SAFETY: caller pins `sp` for `[0, n)` with `0 <= pos <= n`; SIMD loop requires `p + 16 <= n` and tail requires `p < n`.
 	unsafe {
 		if n - p >= 16 {
 			let vCtrl = simd.U8x16.Splat(0x1F as U8)
@@ -552,339 +526,4 @@ unsafe fun ScanJsonEscapeSimdPtr(sp: *U8, pos: I64, n: I64) -> I64 {
 		}
 	}
 	n
-}
-
-fun AppendRawStr(dst: List[U8], s: String) {
-	let n = s.Len()
-	if n == 0 {
-		return
-	}
-	let base = dst.Len()
-	dst.Reserve(n)
-	fixed (dst, s) {
-		// SAFETY: `dst.Reserve(n)` ensures capacity >= `base + n`; both buffers pinned.
-		unsafe {
-			let dp = dst.AsPtr() + base
-			let sp = s.AsPtr()
-			if n <= 16 {
-				var i = 0
-				for i < n {
-					*(dp + i) = *(sp + i)
-					i += 1
-				}
-			} else {
-				mem.Copy(dp, sp, n)
-			}
-			dst.SetLen(base + n)
-		}
-	}
-}
-
-fun AppendRawSubstr(dst: List[U8], s: String, start: I64, end: I64) {
-	let n = end - start
-	if n <= 0 {
-		return
-	}
-	let base = dst.Len()
-	dst.Reserve(n)
-	fixed (dst, s) {
-		// SAFETY: `dst.Reserve(n)` ensures capacity >= `base + n`; `[start, end)` is within `s`.
-		unsafe {
-			let dp = dst.AsPtr() + base
-			let sp = s.AsPtr() + start
-			if n <= 16 {
-				var i = 0
-				for i < n {
-					*(dp + i) = *(sp + i)
-					i += 1
-				}
-			} else {
-				mem.Copy(dp, sp, n)
-			}
-			dst.SetLen(base + n)
-		}
-	}
-}
-
-fun AppendSpacesToList(dst: List[U8], count: I64) {
-	if count <= 0 {
-		return
-	}
-	let base = dst.Len()
-	dst.Reserve(count)
-	fixed (dst) {
-		// SAFETY: `dst.Reserve(count)` ensures capacity >= `base + count`; `dst` pinned.
-		unsafe {
-			let dp = dst.AsPtr() + base
-			if count <= 16 {
-				var i = 0
-				for i < count {
-					*(dp + i) = b' '
-					i += 1
-				}
-			} else {
-				mem.Set(dp, b' ', count)
-			}
-			dst.SetLen(base + count)
-		}
-	}
-}
-
-fun AppendNewlinesToList(dst: List[U8], count: I64) {
-	if count <= 0 {
-		return
-	}
-	let base = dst.Len()
-	dst.Reserve(count)
-	fixed (dst) {
-		// SAFETY: `dst.Reserve(count)` ensures capacity >= `base + count`; `dst` pinned.
-		unsafe {
-			let dp = dst.AsPtr() + base
-			var i = 0
-			for i < count {
-				*(dp + i) = b'\n'
-				i += 1
-			}
-			dst.SetLen(base + count)
-		}
-	}
-}
-
-fun AppendCharUtf8(dst: List[U8], ch: Char) {
-	let cp = ch.Code() as U32
-	if cp < 0x80u32 {
-		dst.Push(cp as U8)
-	} else if cp < 0x800u32 {
-		dst.Push((0xC0u32 | (cp >> 6u32)) as U8)
-		dst.Push((0x80u32 | (cp & 0x3Fu32)) as U8)
-	} else if cp < 0x10000u32 {
-		dst.Push((0xE0u32 | (cp >> 12u32)) as U8)
-		dst.Push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)) as U8)
-		dst.Push((0x80u32 | (cp & 0x3Fu32)) as U8)
-	} else {
-		dst.Push((0xF0u32 | (cp >> 18u32)) as U8)
-		dst.Push((0x80u32 | ((cp >> 12u32) & 0x3Fu32)) as U8)
-		dst.Push((0x80u32 | ((cp >> 6u32) & 0x3Fu32)) as U8)
-		dst.Push((0x80u32 | (cp & 0x3Fu32)) as U8)
-	}
-}
-
-fun AppendU64ToList(dst: List[U8], v: U64) {
-	if v == 0u64 {
-		dst.Push(b'0')
-		return
-	}
-	var buf: Array[U8, 24] = [
-		0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
-		0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
-	]
-	var cur = v
-	var idx = 24
-	for cur > 0u64 {
-		idx -= 1
-		buf[idx] = (b'0' as U64 + cur % 10u64) as U8
-		cur = cur / 10u64
-	}
-	let n = 24 - idx
-	let base = dst.Len()
-	dst.Reserve(n)
-	fixed (dst) {
-		// SAFETY: `dst.Reserve(n)` ensures capacity >= `base + n`; `idx` is in `[0, 24)`.
-		unsafe {
-			let dp = dst.AsPtr() + base
-			var i = 0
-			for i < n {
-				*(dp + i) = buf[idx + i]
-				i += 1
-			}
-			dst.SetLen(base + n)
-		}
-	}
-}
-
-fun AppendI64ToList(dst: List[U8], v: I64) {
-	if v == 0 {
-		dst.Push(b'0')
-		return
-	}
-	var mag: U64 = 0u64
-	if v < 0 {
-		dst.Push(b'-')
-		if v == 0x8000000000000000u64 as I64 {
-			mag = 0x8000000000000000u64
-		} else {
-			mag = (0 - v) as U64
-		}
-	} else {
-		mag = v as U64
-	}
-	AppendU64ToList(dst, mag)
-}
-
-fun EmitDoubleQuotedYamlToList(dst: List[U8], s: String) {
-	let n = s.Len()
-	var pos = n
-	fixed (s) {
-		// SAFETY: `s` is pinned by `fixed`; `s.AsPtr()` is valid for `[0, n)`.
-		unsafe {
-			pos = ScanQuoteEscapeSimdPtr(s.AsPtr(), 0, n)
-		}
-	}
-	if pos == n {
-		let base = dst.Len()
-		dst.Reserve(n + 2)
-		fixed (dst, s) {
-			// SAFETY: `dst.Reserve(n + 2)` ensures capacity >= `base + n + 2`; both buffers pinned.
-			unsafe {
-				let dp = dst.AsPtr() + base
-				*dp = b'"'
-				if n > 0 {
-					let sp = s.AsPtr()
-					if n <= 16 {
-						var i = 0
-						for i < n {
-							*(dp + 1 + i) = *(sp + i)
-							i += 1
-						}
-					} else {
-						mem.Copy(dp + 1, sp, n)
-					}
-				}
-				*(dp + 1 + n) = b'"'
-				dst.SetLen(base + n + 2)
-			}
-		}
-		return
-	}
-	dst.Reserve(n + 8)
-	dst.Push(b'"')
-	var segStart = 0
-	for pos < n {
-		if pos > segStart {
-			AppendRawSubstr(dst, s, segStart, pos)
-		}
-		let b = s.ByteAt(pos)
-		if b == 0 as U8 {
-			AppendRawStr(dst, "\\0")
-		} else if b == 0x07 as U8 {
-			AppendRawStr(dst, "\\a")
-		} else if b == 0x08 as U8 {
-			AppendRawStr(dst, "\\b")
-		} else if b == b'\t' {
-			AppendRawStr(dst, "\\t")
-		} else if b == b'\n' {
-			AppendRawStr(dst, "\\n")
-		} else if b == 0x0B as U8 {
-			AppendRawStr(dst, "\\v")
-		} else if b == 0x0C as U8 {
-			AppendRawStr(dst, "\\f")
-		} else if b == b'\r' {
-			AppendRawStr(dst, "\\r")
-		} else if b == 0x1B as U8 {
-			AppendRawStr(dst, "\\e")
-		} else if b == b'"' {
-			AppendRawStr(dst, #"\""#)
-		} else if b == b'\\' {
-			AppendRawStr(dst, #"\\"#)
-		} else {
-			let v = b as I64
-			AppendRawStr(dst, "\\x")
-			dst.Push(YAML_HEX_UPPER[(v >> 4) & 15])
-			dst.Push(YAML_HEX_UPPER[v & 15])
-		}
-		segStart = pos + 1
-		if segStart >= n {
-			break
-		}
-		fixed (s) {
-			// SAFETY: `s` is pinned by `fixed`; `segStart` is in `[0, n)`.
-			unsafe {
-				pos = ScanQuoteEscapeSimdPtr(s.AsPtr(), segStart, n)
-			}
-		}
-	}
-	if n > segStart {
-		AppendRawSubstr(dst, s, segStart, n)
-	}
-	dst.Push(b'"')
-}
-
-fun EmitJsonQuotedToList(dst: List[U8], s: String) {
-	let n = s.Len()
-	var pos = n
-	fixed (s) {
-		// SAFETY: `s` is pinned by `fixed`; `s.AsPtr()` is valid for `[0, n)`.
-		unsafe {
-			pos = ScanJsonEscapeSimdPtr(s.AsPtr(), 0, n)
-		}
-	}
-	if pos == n {
-		let base = dst.Len()
-		dst.Reserve(n + 2)
-		fixed (dst, s) {
-			// SAFETY: `dst.Reserve(n + 2)` ensures capacity >= `base + n + 2`; both buffers pinned.
-			unsafe {
-				let dp = dst.AsPtr() + base
-				*dp = b'"'
-				if n > 0 {
-					let sp = s.AsPtr()
-					if n <= 16 {
-						var i = 0
-						for i < n {
-							*(dp + 1 + i) = *(sp + i)
-							i += 1
-						}
-					} else {
-						mem.Copy(dp + 1, sp, n)
-					}
-				}
-				*(dp + 1 + n) = b'"'
-				dst.SetLen(base + n + 2)
-			}
-		}
-		return
-	}
-	dst.Reserve(n + 8)
-	dst.Push(b'"')
-	var segStart = 0
-	for pos < n {
-		if pos > segStart {
-			AppendRawSubstr(dst, s, segStart, pos)
-		}
-		let b = s.ByteAt(pos)
-		if b == b'"' {
-			AppendRawStr(dst, #"\""#)
-		} else if b == b'\\' {
-			AppendRawStr(dst, #"\\"#)
-		} else if b == 0x08 as U8 {
-			AppendRawStr(dst, "\\b")
-		} else if b == 0x0C as U8 {
-			AppendRawStr(dst, "\\f")
-		} else if b == b'\n' {
-			AppendRawStr(dst, "\\n")
-		} else if b == b'\r' {
-			AppendRawStr(dst, "\\r")
-		} else if b == b'\t' {
-			AppendRawStr(dst, "\\t")
-		} else {
-			let v = b as I64
-			AppendRawStr(dst, "\\u00")
-			dst.Push(YAML_HEX_LOWER[(v >> 4) & 15])
-			dst.Push(YAML_HEX_LOWER[v & 15])
-		}
-		segStart = pos + 1
-		if segStart >= n {
-			break
-		}
-		fixed (s) {
-			// SAFETY: `s` is pinned by `fixed`; `segStart` is in `[0, n)`.
-			unsafe {
-				pos = ScanJsonEscapeSimdPtr(s.AsPtr(), segStart, n)
-			}
-		}
-	}
-	if n > segStart {
-		AppendRawSubstr(dst, s, segStart, n)
-	}
-	dst.Push(b'"')
 }

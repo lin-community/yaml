@@ -1,0 +1,461 @@
+// --- Single-Pass Strict RFC 8259 Direct JSON -> `yaml.Value` Parser ---
+// Eliminates the intermediate `std.json.Value` AST allocation on valid JSON while enforcing
+// every strict RFC 8259 rule (no duplicate keys, no trailing commas, no raw control chars,
+// strict numbers, strict UTF-16 surrogates, maxDepth = 128). Any invalid input returns `.None`
+// so `FromJson` delegates to `@Cold FromJsonErrorFallback` for identical `std.json` diagnostics.
+
+const JSON_DIRECT_MAX_DEPTH: I64 = 128
+
+struct DirectJsonParser {
+	src: String
+	pos: I64
+	n: I64
+	depth: I64
+}
+
+def DirectJsonParser {
+	fun SkipWs(var self) {
+		let s = self.src
+		let n = self.n
+		var p = self.pos
+		if p >= n {
+			return
+		}
+		let b0 = s.ByteAt(p)
+		if b0 != b' ' && b0 != b'\t' && b0 != b'\n' && b0 != b'\r' {
+			return
+		}
+		p += 1
+		if p < n {
+			let b1 = s.ByteAt(p)
+			if b1 != b' ' && b1 != b'\t' && b1 != b'\n' && b1 != b'\r' {
+				self.pos = p
+				return
+			}
+			fixed (s) {
+				// SAFETY: `s` is pinned for `fixed`; `sp` is valid for `[0, n)` and `p` advances while `p < n`.
+				unsafe {
+					let sp = s.AsPtr()
+					p += 1
+					for p < n {
+						let b = *(sp + p)
+						if b != b' ' && b != b'\t' && b != b'\n' && b != b'\r' {
+							break
+						}
+						p += 1
+					}
+				}
+			}
+		}
+		self.pos = p
+	}
+
+	fun ParseHex4(var self) -> ?I64 {
+		if self.pos + 4 > self.n {
+			return .None
+		}
+		let s = self.src
+		let h0 = HexVal(s.ByteAt(self.pos))
+		let h1 = HexVal(s.ByteAt(self.pos + 1))
+		let h2 = HexVal(s.ByteAt(self.pos + 2))
+		let h3 = HexVal(s.ByteAt(self.pos + 3))
+		if h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 {
+			return .None
+		}
+		self.pos += 4
+		.Some((h0 << 12) | (h1 << 8) | (h2 << 4) | h3)
+	}
+
+	@Cold
+	fun ParseStringEscaped(var self, contentStart: I64, firstEsc: I64) -> ?String {
+		let s = self.src
+		let n = self.n
+		let sb = StringBuilder.WithCapacity(firstEsc - contentStart + 32)
+		if firstEsc > contentStart {
+			sb.Append(s.Slice(contentStart, firstEsc))
+		}
+		self.pos = firstEsc
+		for self.pos < n {
+			let b = s.ByteAt(self.pos)
+			if b == b'"' {
+				self.pos += 1
+				return .Some(sb.Build())
+			}
+			if b < 0x20 as U8 {
+				return .None
+			}
+			if b == b'\\' {
+				self.pos += 1
+				if self.pos >= n {
+					return .None
+				}
+				let esc = s.ByteAt(self.pos)
+				self.pos += 1
+				if esc == b'"' {
+					sb.AppendByte(b'"')
+				} else if esc == b'\\' {
+					sb.AppendByte(b'\\')
+				} else if esc == b'/' {
+					sb.AppendByte(b'/')
+				} else if esc == b'b' {
+					sb.AppendByte(0x08 as U8)
+				} else if esc == b'f' {
+					sb.AppendByte(0x0C as U8)
+				} else if esc == b'n' {
+					sb.AppendByte(b'\n')
+				} else if esc == b'r' {
+					sb.AppendByte(b'\r')
+				} else if esc == b't' {
+					sb.AppendByte(b'\t')
+				} else if esc == b'u' {
+					let code = match self.ParseHex4() {
+						.Some(c) => c
+						.None => return .None
+					}
+					if code >= 0xD800 && code <= 0xDBFF {
+						if self.pos + 2 > n || s.ByteAt(self.pos) != b'\\' || s.ByteAt(self.pos + 1) != b'u' {
+							return .None
+						}
+						self.pos += 2
+						let low = match self.ParseHex4() {
+							.Some(c) => c
+							.None => return .None
+						}
+						if low < 0xDC00 || low > 0xDFFF {
+							return .None
+						}
+						let combined = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+						match Char.FromCode(combined as U32) {
+							.Some(ch) => sb.AppendChar(ch)
+							.None => return .None
+						}
+					} else if code >= 0xDC00 && code <= 0xDFFF {
+						return .None
+					} else {
+						match Char.FromCode(code as U32) {
+							.Some(ch) => sb.AppendChar(ch)
+							.None => return .None
+						}
+					}
+				} else {
+					return .None
+				}
+				let segStart = self.pos
+				var stop = segStart
+				fixed (s) {
+					// SAFETY: `s` is pinned for `fixed`; `segStart` is in `[0, n]` and `s.AsPtr()` is valid for `[0, n)`.
+					unsafe {
+						stop = ScanJsonEscapeSimdPtr(s.AsPtr(), segStart, n)
+					}
+				}
+				if stop > segStart {
+					sb.Append(s.Slice(segStart, stop))
+				}
+				self.pos = stop
+				continue
+			}
+			sb.AppendByte(b)
+			self.pos += 1
+		}
+		.None
+	}
+
+	fun ParseString(var self) -> ?String {
+		let s = self.src
+		let n = self.n
+		if self.pos >= n || s.ByteAt(self.pos) != b'"' {
+			return .None
+		}
+		let contentStart = self.pos + 1
+		var stop = contentStart
+		fixed (s) {
+			// SAFETY: `s` is pinned for `fixed`; `contentStart` is in `[0, n]` and `s.AsPtr()` is valid for `[0, n)`.
+			unsafe {
+				stop = ScanJsonEscapeSimdPtr(s.AsPtr(), contentStart, n)
+			}
+		}
+		if stop >= n {
+			return .None
+		}
+		let b = s.ByteAt(stop)
+		if b == b'"' {
+			self.pos = stop + 1
+			return .Some(s.Slice(contentStart, stop))
+		}
+		if b < 0x20 as U8 {
+			return .None
+		}
+		self.ParseStringEscaped(contentStart, stop)
+	}
+
+	fun ParseNumber(var self) -> ?Value {
+		let s = self.src
+		let n = self.n
+		let start = self.pos
+		var p = start
+		var neg = false
+		if p < n && s.ByteAt(p) == b'-' {
+			neg = true
+			p += 1
+		}
+		if p >= n {
+			return .None
+		}
+		let first = s.ByteAt(p)
+		if first < b'0' || first > b'9' {
+			return .None
+		}
+		if first == b'0' && p + 1 < n {
+			let nb = s.ByteAt(p + 1)
+			if nb >= b'0' && nb <= b'9' {
+				return .None
+			}
+		}
+		var intVal: I64 = 0
+		var overflowed = false
+		var isMinInt = false
+		for p < n {
+			let b = s.ByteAt(p)
+			if b >= b'0' && b <= b'9' {
+				let d = (b - b'0') as I64
+				if isMinInt {
+					isMinInt = false
+					overflowed = true
+				} else if !overflowed {
+					if intVal < 922337203685477580 || (intVal == 922337203685477580 && d <= 7) {
+						intVal = intVal * 10 + d
+					} else if neg && intVal == 922337203685477580 && d == 8 {
+						isMinInt = true
+					} else {
+						overflowed = true
+					}
+				}
+				p += 1
+			} else {
+				break
+			}
+		}
+		var isFloat = overflowed
+		if p < n && s.ByteAt(p) == b'.' {
+			isFloat = true
+			p += 1
+			let fracStart = p
+			for p < n {
+				let b = s.ByteAt(p)
+				if b >= b'0' && b <= b'9' {
+					p += 1
+				} else {
+					break
+				}
+			}
+			if p == fracStart {
+				return .None
+			}
+		}
+		if p < n && (s.ByteAt(p) == b'e' || s.ByteAt(p) == b'E') {
+			isFloat = true
+			p += 1
+			if p < n && (s.ByteAt(p) == b'-' || s.ByteAt(p) == b'+') {
+				p += 1
+			}
+			let expStart = p
+			for p < n {
+				let b = s.ByteAt(p)
+				if b >= b'0' && b <= b'9' {
+					p += 1
+				} else {
+					break
+				}
+			}
+			if p == expStart {
+				return .None
+			}
+		}
+		self.pos = p
+		if !isFloat {
+			if isMinInt {
+				return .Some(.Int(-9223372036854775807 - 1))
+			}
+			if neg {
+				if intVal == 0 {
+					return .Some(.Float(-0.0))
+				}
+				intVal = 0 - intVal
+			}
+			return .Some(.Int(intVal))
+		}
+		match TryParseYamlFloat(s.Slice(start, p)) {
+			.Some(fv) => {
+				if fv == fv && fv != 1.0 / 0.0 && fv != -1.0 / 0.0 {
+					.Some(.Float(fv))
+				} else {
+					.None
+				}
+			}
+			.None => .None
+		}
+	}
+
+	fun ParseArray(var self) -> ?Value {
+		if self.depth >= JSON_DIRECT_MAX_DEPTH {
+			return .None
+		}
+		self.depth += 1
+		self.pos += 1 // '['
+		self.SkipWs()
+		let items: List[Value] = List[Value].WithCapacity(4)
+		let s = self.src
+		let n = self.n
+		if self.pos < n && s.ByteAt(self.pos) == b']' {
+			self.pos += 1
+			self.depth -= 1
+			return .Some(.Seq(items))
+		}
+		for self.pos < n {
+			let elem = match self.ParseValue() {
+				.Some(v) => v
+				.None => return .None
+			}
+			items.Push(elem)
+			self.SkipWs()
+			if self.pos >= n {
+				return .None
+			}
+			let b = s.ByteAt(self.pos)
+			if b == b',' {
+				self.pos += 1
+				self.SkipWs()
+				continue
+			}
+			if b == b']' {
+				self.pos += 1
+				self.depth -= 1
+				return .Some(.Seq(items))
+			}
+			return .None
+		}
+		.None
+	}
+
+	fun ParseObject(var self) -> ?Value {
+		if self.depth >= JSON_DIRECT_MAX_DEPTH {
+			return .None
+		}
+		self.depth += 1
+		self.pos += 1 // '{'
+		self.SkipWs()
+		let m: Map[String, Value] = Map[String, Value].WithCapacity(4)
+		let s = self.src
+		let n = self.n
+		if self.pos < n && s.ByteAt(self.pos) == b'}' {
+			self.pos += 1
+			self.depth -= 1
+			return .Some(.Map(m))
+		}
+		for self.pos < n {
+			let key = match self.ParseString() {
+				.Some(k) => k
+				.None => return .None
+			}
+			self.SkipWs()
+			if self.pos >= n || s.ByteAt(self.pos) != b':' {
+				return .None
+			}
+			self.pos += 1
+			self.SkipWs()
+			let val = match self.ParseValue() {
+				.Some(v) => v
+				.None => return .None
+			}
+			if m.Len() > 0 && m.Has(key) {
+				return .None
+			}
+			m.Set(key, val)
+			self.SkipWs()
+			if self.pos >= n {
+				return .None
+			}
+			let b = s.ByteAt(self.pos)
+			if b == b',' {
+				self.pos += 1
+				self.SkipWs()
+				continue
+			}
+			if b == b'}' {
+				self.pos += 1
+				self.depth -= 1
+				return .Some(.Map(m))
+			}
+			return .None
+		}
+		.None
+	}
+
+	fun ParseValue(var self) -> ?Value {
+		self.SkipWs()
+		if self.pos >= self.n {
+			return .None
+		}
+		let s = self.src
+		let b = s.ByteAt(self.pos)
+		if b == b'"' {
+			return match self.ParseString() {
+				.Some(sv) => .Some(.Str(sv))
+				.None => .None
+			}
+		}
+		if b == b'{' {
+			return self.ParseObject()
+		}
+		if b == b'[' {
+			return self.ParseArray()
+		}
+		if b == b'-' || (b >= b'0' && b <= b'9') {
+			return self.ParseNumber()
+		}
+		if b == b't' {
+			if self.pos + 4 <= self.n && s.ByteAt(self.pos + 1) == b'r' &&
+					s.ByteAt(self.pos + 2) == b'u' && s.ByteAt(self.pos + 3) == b'e' {
+				self.pos += 4
+				return .Some(.Bool(true))
+			}
+			return .None
+		}
+		if b == b'f' {
+			if self.pos + 5 <= self.n && s.ByteAt(self.pos + 1) == b'a' &&
+					s.ByteAt(self.pos + 2) == b'l' && s.ByteAt(self.pos + 3) == b's' &&
+					s.ByteAt(self.pos + 4) == b'e' {
+				self.pos += 5
+				return .Some(.Bool(false))
+			}
+			return .None
+		}
+		if b == b'n' {
+			if self.pos + 4 <= self.n && s.ByteAt(self.pos + 1) == b'u' &&
+					s.ByteAt(self.pos + 2) == b'l' && s.ByteAt(self.pos + 3) == b'l' {
+				self.pos += 4
+				return .Some(.Null)
+			}
+			return .None
+		}
+		.None
+	}
+}
+
+fun TryParseJsonDirect(src: String) -> ?Value {
+	var p = DirectJsonParser{
+		src: src
+		pos: 0
+		n: src.Len()
+		depth: 0
+	}
+	let val = match p.ParseValue() {
+		.Some(v) => v
+		.None => return .None
+	}
+	p.SkipWs()
+	if p.pos != p.n {
+		return .None
+	}
+	.Some(val)
+}

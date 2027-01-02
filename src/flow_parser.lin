@@ -1,456 +1,6 @@
+// --- Block Collections, Nodes & Flow Whitespace ---
+
 def YamlParser {
-	// Fast single-pass scan & consume for common simple bare block mapping keys (no anchor/tag/quotes).
-	// Returns `.Some(key)` and advances `self.pos` past `:` when matched; leaves cursor unchanged otherwise.
-	fun TryFastSimpleBlockMappingKey(var self) -> ?String {
-		let s = self.src
-		let n = s.Len()
-		let start = self.pos
-		if start >= n {
-			return .None
-		}
-		let b0 = s.ByteAt(start)
-		// Reject indicators, whitespace, comments, quotes, anchors, tags, or Core Schema starts (which need scalar normalization).
-		if b0 <= 0x20 as U8 || YAML_INDICATOR_START_LUT[b0 as I64] != 0u8 ||
-				CORE_SCHEMA_START_LUT[b0 as I64] != 0u8 || b0 == b'<' {
-			return .None
-		}
-		var colonPos: I64 = -1
-		var keyEnd: I64 = -1
-		fixed (s) {
-			// SAFETY: `s` is pinned by `fixed`; `start` is in `[0, n)`.
-			unsafe {
-				let sp = s.AsPtr()
-				let stop = ScanPlainBlockLineSimdPtr(sp, start, n)
-				if stop < n && *(sp + stop) == b':' {
-					colonPos = stop
-					var ke = stop
-					for ke > start && IsHorizWs(*(sp + ke - 1)) {
-						ke -= 1
-					}
-					keyEnd = ke
-				}
-			}
-		}
-		if colonPos < 0 {
-			return .None
-		}
-		self.col += colonPos + 1 - start
-		self.pos = colonPos + 1
-		.Some(s.Slice(start, keyEnd))
-	}
-
-	fun TryScanBlockMappingKey(self) -> Bool {
-		let s = self.src
-		let n = s.Len()
-		var p = self.pos
-		if p >= n {
-			return false
-		}
-		var matched = false
-		fixed (s) {
-			// SAFETY: `s` is pinned by `fixed`; `p` stays within `[0, n]`.
-			unsafe {
-				let sp = s.AsPtr()
-				// Skip optional inline node properties (&anchor / !tag) on the same line
-				var propErr = false
-				for p < n {
-					let pb = *(sp + p)
-					if pb == b'&' {
-						p += 1
-						let st = p
-						for p < n && !IsHorizWs(*(sp + p)) && *(sp + p) != b'\n' && !IsFlowIndicator(*(sp + p)) {
-							p += 1
-						}
-						if p == st {
-							propErr = true
-							break
-						}
-						for p < n && IsHorizWs(*(sp + p)) {
-							p += 1
-						}
-						continue
-					}
-					if pb == b'!' {
-						p += 1
-						if p < n && *(sp + p) == b'<' {
-							p += 1
-							for p < n && *(sp + p) != b'>' && *(sp + p) != b'\n' {
-								p += 1
-							}
-							if p >= n || *(sp + p) != b'>' {
-								propErr = true
-								break
-							}
-							p += 1
-						} else {
-							for p < n && !IsHorizWs(*(sp + p)) && *(sp + p) != b'\n' && !IsFlowIndicator(*(sp + p)) {
-								p += 1
-							}
-						}
-						for p < n && IsHorizWs(*(sp + p)) {
-							p += 1
-						}
-						continue
-					}
-					break
-				}
-				if !propErr && p < n {
-					let b0 = *(sp + p)
-					if b0 == b'\n' || b0 == b'#' || b0 == b'|' || b0 == b'>' || b0 == b'[' || b0 == b'{' {
-						matched = false
-					} else if b0 == b'-' &&
-							(p + 1 >= n || *(sp + p + 1) == b' ' || *(sp + p + 1) == b'\t' || *(sp + p + 1) == b'\n') {
-						matched = false
-					} else if b0 == b'?' &&
-							(p + 1 >= n || *(sp + p + 1) == b' ' || *(sp + p + 1) == b'\t' || *(sp + p + 1) == b'\n') {
-						matched = true
-					} else if b0 == b'"' {
-						p += 1
-						for p < n {
-							p = ScanDoubleQuotedSimdPtr(sp, p, n)
-							if p >= n {
-								break
-							}
-							let c = *(sp + p)
-							if c == b'\n' {
-								break
-							}
-							if c == b'\\' {
-								if p + 1 >= n || *(sp + p + 1) == b'\n' {
-									break
-								}
-								p += 2
-								continue
-							}
-							// c == b'"'
-							p += 1
-							for p < n && IsHorizWs(*(sp + p)) {
-								p += 1
-							}
-							matched = p < n && *(sp + p) == b':'
-							break
-						}
-					} else if b0 == b'\'' {
-						p += 1
-						for p < n {
-							p = ScanSingleQuotedSimdPtr(sp, p, n)
-							if p >= n {
-								break
-							}
-							let c = *(sp + p)
-							if c == b'\n' {
-								break
-							}
-							if p + 1 < n && *(sp + p + 1) == b'\'' {
-								p += 2
-								continue
-							}
-							p += 1
-							for p < n && IsHorizWs(*(sp + p)) {
-								p += 1
-							}
-							matched = p < n && *(sp + p) == b':'
-							break
-						}
-					} else {
-						let stop = ScanPlainBlockLineSimdPtr(sp, p, n)
-						matched = stop < n && *(sp + stop) == b':'
-					}
-				}
-			}
-		}
-		matched
-	}
-
-	fun ParseBlockMappingKey(var self) -> ParsedKey ! YamlError {
-		let keyLine = self.line
-		let props = try self.ParseNodeProps(false)
-		_ = try self.StartAnchor(props.anchor, keyLine)
-
-		var keyVal = Value.Null
-		var isQuoted = false
-		let s = self.src
-		let n = s.Len()
-
-		if self.pos < n && s.ByteAt(self.pos) == b'"' {
-			isQuoted = true
-			let sv = try self.ParseDoubleQuoted(-1)
-			keyVal = try ApplyScalarTag(sv, false, props.tag, keyLine)
-		} else if self.pos < n && s.ByteAt(self.pos) == b'\'' {
-			isQuoted = true
-			let sv = try self.ParseSingleQuoted(-1)
-			keyVal = try ApplyScalarTag(sv, false, props.tag, keyLine)
-		} else if self.pos < n && s.ByteAt(self.pos) == b'*' {
-			if props.tag != "" {
-				return .Err(FormatLineErr(keyLine, "alias node cannot have a tag"))
-			}
-			keyVal = try self.ParseAlias(false, 0)
-		} else {
-			let start = self.pos
-			var stop = start
-			var trimEnd = start
-			fixed (s) {
-				// SAFETY: `s` is pinned by `fixed`; `start` is in `[0, n]`.
-				unsafe {
-					let sp = s.AsPtr()
-					stop = ScanPlainBlockLineSimdPtr(sp, start, n)
-					trimEnd = stop
-					for trimEnd > start && IsHorizWs(*(sp + trimEnd - 1)) {
-						trimEnd -= 1
-					}
-				}
-			}
-			self.col += stop - start
-			self.pos = stop
-			let rawKey = s.Slice(start, trimEnd)
-			if props.tag == "!!str" || props.tag == "!" || props.tag == "!<tag:yaml.org,2002:str>" {
-				isQuoted = true
-			}
-			keyVal = try ApplyScalarTag(rawKey, true, props.tag, keyLine)
-		}
-
-		self.FinishAnchor(props.anchor, keyVal)
-		self.SkipHorizWs()
-		if self.pos >= n || s.ByteAt(self.pos) != b':' {
-			return .Err(FormatLineErr(keyLine, "expected ':' after mapping key"))
-		}
-		self.pos += 1
-		self.col += 1
-		let keyStr = try ScalarValueToKeyString(keyVal, keyLine)
-		.Ok(ParsedKey{ key: keyStr; isQuoted: isQuoted })
-	}
-
-	fun ScanBlockPlainSegmentOnLine(var self) -> ScannedPlainSeg ! YamlError {
-		let segLine = self.line
-		let s = self.src
-		let n = s.Len()
-		let start = self.pos
-		var stop = start
-		var trimEnd = start
-		var badColon = false
-		var hadComment = false
-		var nextPos = start
-		var nextLine = self.line
-		var nextCol = self.col
-		fixed (s) {
-			// SAFETY: `s` is pinned by `fixed`; `start` is in `[0, n]`.
-			unsafe {
-				let sp = s.AsPtr()
-				stop = ScanPlainBlockLineSimdPtr(sp, start, n)
-				if stop < n && *(sp + stop) == b':' {
-					badColon = true
-				} else {
-					trimEnd = stop
-					for trimEnd > start && IsHorizWs(*(sp + trimEnd - 1)) {
-						trimEnd -= 1
-					}
-					if stop < n && *(sp + stop) == b'#' {
-						hadComment = true
-						let nl = FindByteSimdPtr(sp, stop + 1, n, b'\n')
-						if nl < n {
-							nextPos = nl + 1
-							nextLine += 1
-							nextCol = 0
-						} else {
-							nextPos = n
-							nextCol += n - start
-						}
-					} else if stop < n && *(sp + stop) == b'\n' {
-						nextPos = stop + 1
-						nextLine += 1
-						nextCol = 0
-					} else {
-						nextPos = n
-						nextCol += n - start
-					}
-				}
-			}
-		}
-		if badColon {
-			self.col += stop - start
-			self.pos = stop
-			return .Err(FormatLineErr(segLine, "unexpected ':' in unquoted plain scalar"))
-		}
-		self.pos = nextPos
-		self.line = nextLine
-		self.col = nextCol
-		.Ok(ScannedPlainSeg{ seg: s.Slice(start, trimEnd); hadComment: hadComment })
-	}
-
-	fun ParseBlockPlainScalar(var self, minIndent: I64) -> String ! YamlError {
-		let firstScan = try self.ScanBlockPlainSegmentOnLine()
-		if firstScan.hadComment {
-			return .Ok(firstScan.seg)
-		}
-		let s = self.src
-		let n = s.Len()
-		var sb: ?StringBuilder = .None
-
-		for self.pos < n {
-			var p = self.pos
-			var curLine = self.line
-			var emptyLines = 0
-			var foundCont = false
-			var contIndent = 0
-			var tabErrLine: I64 = -1
-			var cacheValid = false
-			var cacheInfo = BlockLineInfo{
-				isEof: true
-				isDocMarker: false
-				indent: -1
-				contentPos: n
-				line: curLine
-			}
-
-			fixed (s) {
-				// SAFETY: `s` is pinned by `fixed`; `p` stays within `[0, n]`.
-				unsafe {
-					let sp = s.AsPtr()
-					for p < n {
-						let b0 = *(sp + p)
-						if b0 == b'-' || b0 == b'.' {
-							if n - p >= 3 && *(sp + p + 1) == b0 && *(sp + p + 2) == b0 &&
-									(p + 3 >= n || *(sp + p + 3) == b' ' || *(sp + p + 3) == b'\t' ||
-									*(sp + p + 3) == b'\n') {
-								cacheValid = true
-								cacheInfo = BlockLineInfo{
-									isEof: false
-									isDocMarker: true
-									indent: 0
-									contentPos: p
-									line: curLine
-								}
-								break
-							}
-						}
-						let spStart = p
-						p = ScanSpacesSimdPtr(sp, p, n)
-						let spaces = p - spStart
-						if p >= n {
-							cacheValid = true
-							cacheInfo.line = curLine
-							break
-						}
-						let b = *(sp + p)
-						if b == b'\n' {
-							emptyLines += 1
-							p += 1
-							curLine += 1
-							continue
-						}
-						if b == b'#' {
-							// A comment interrupts a multiline plain scalar in YAML 1.2.
-							break
-						}
-						if b == b'\t' {
-							var q = p + 1
-							for q < n && IsHorizWs(*(sp + q)) {
-								q += 1
-							}
-							if q >= n {
-								cacheValid = true
-								cacheInfo.line = curLine
-								break
-							}
-							let qb = *(sp + q)
-							if qb == b'\n' {
-								emptyLines += 1
-								p = q + 1
-								curLine += 1
-								continue
-							}
-							if qb == b'#' {
-								break
-							}
-							if spaces <= minIndent {
-								tabErrLine = curLine
-								break
-							}
-						}
-						if spaces <= minIndent {
-							cacheValid = true
-							cacheInfo = BlockLineInfo{
-								isEof: false
-								isDocMarker: false
-								indent: spaces
-								contentPos: p
-								line: curLine
-							}
-							break
-						}
-						if b == b'-' &&
-								(p + 1 >= n || *(sp + p + 1) == b' ' || *(sp + p + 1) == b'\t' || *(sp + p + 1) == b'\n') {
-							cacheValid = true
-							cacheInfo = BlockLineInfo{
-								isEof: false
-								isDocMarker: false
-								indent: spaces
-								contentPos: p
-								line: curLine
-							}
-							break
-						}
-						foundCont = true
-						contIndent = spaces
-						break
-					}
-				}
-			}
-
-			if tabErrLine >= 0 {
-				return .Err(FormatLineErr(tabErrLine, "tab character '\\t' cannot be used for indentation"))
-			}
-			if !foundCont {
-				if cacheValid {
-					self.peekFromPos = self.pos
-					self.peekInfo = cacheInfo
-				}
-				break
-			}
-
-			self.pos = p
-			self.line = curLine
-			self.col = contIndent
-			self.SkipHorizWs()
-			if self.TryScanBlockMappingKey() {
-				return .Err(FormatLineErr(self.line, "unexpected mapping entry inside multiline plain scalar"))
-			}
-
-			let nextScan = try self.ScanBlockPlainSegmentOnLine()
-			match sb {
-				.Some(builder) => {
-					if emptyLines == 0 {
-						builder.AppendByte(b' ')
-					} else {
-						AppendNewlines(builder, emptyLines)
-					}
-					builder.Append(nextScan.seg)
-				}
-				.None => {
-					let builder = StringBuilder.WithCapacity(firstScan.seg.Len() + nextScan.seg.Len() + 4)
-					builder.Append(firstScan.seg)
-					if emptyLines == 0 {
-						builder.AppendByte(b' ')
-					} else {
-						AppendNewlines(builder, emptyLines)
-					}
-					builder.Append(nextScan.seg)
-					sb = .Some(builder)
-				}
-			}
-			if nextScan.hadComment {
-				break
-			}
-		}
-
-		match sb {
-			.Some(builder) => .Ok(builder.Build())
-			.None => .Ok(firstScan.seg)
-		}
-	}
-
-	// --- Block Collections & Nodes ---
-
 	fun ApplyMergeValue(self, mergeVal: Value, mergeMaps: List[Map[String, Value]], lineNum: I64) -> Bool ! YamlError {
 		let out = mergeMaps
 		match mergeVal {
@@ -479,20 +29,14 @@ def YamlParser {
 					return .Map(explicit)
 				}
 				let combined: Map[String, Value] = Map[String, Value].WithCapacity(explicit.Len() + 4)
-				let expKeys = explicit.Keys()
-				for ek in expKeys {
-					if let .Some(ev) = explicit.Get(ek) {
-						combined.Set(ek, ev)
-					}
+				for ek, ev in explicit {
+					combined.Set(ek, ev)
 				}
 				// Earlier maps in mergeMaps have higher precedence than later maps, and explicit keys override all.
 				for mm in ms {
-					let mks = mm.Keys()
-					for mk in mks {
+					for mk, mv in mm {
 						if !combined.Has(mk) {
-							if let .Some(mv) = mm.Get(mk) {
-								combined.Set(mk, mv)
-							}
+							combined.Set(mk, mv)
 						}
 					}
 				}
@@ -505,7 +49,7 @@ def YamlParser {
 		if depth > MAX_NESTING_DEPTH {
 			return .Err(FormatLimitErr(self.line, "maximum YAML nesting depth exceeded"))
 		}
-		let explicit: Map[String, Value] = Map[String, Value].WithCapacity(8)
+		let explicit: Map[String, Value] = Map[String, Value].WithCapacity(4)
 		let mergeMaps: ?List[Map[String, Value]] = .None
 		let firstVal = try self.ParseBlockMappingValue(mapIndent, depth + 1)
 		explicit.Set(preKey, firstVal)
@@ -516,10 +60,68 @@ def YamlParser {
 		if depth > MAX_NESTING_DEPTH {
 			return .Err(FormatLimitErr(self.line, "maximum YAML nesting depth exceeded"))
 		}
-		let explicit: Map[String, Value] = Map[String, Value].WithCapacity(8)
+		let explicit: Map[String, Value] = Map[String, Value].WithCapacity(4)
 		let mergeMaps: ?List[Map[String, Value]] = .None
 		let firstEntryInline = self.col == mapIndent && self.pos < self.src.Len() && self.src.ByteAt(self.pos) != b'\n'
 		self.ParseBlockMappingLoop(mapIndent, depth, explicit, mergeMaps, firstEntryInline)
+	}
+
+	@Cold
+	fun ParseBlockExplicitKeyEntry(
+		var self,
+		mapIndent: I64,
+		depth: I64,
+		keyLine: I64,
+		explicit: Map[String, Value],
+		mergeMaps: ?List[Map[String, Value]],
+	) -> ?List[Map[String, Value]] ! YamlError {
+		var isQuotedKey = false
+		var val = Value.Null
+		self.pos += 1
+		self.col += 1
+		self.SkipHorizWs()
+		var keyNode = Value.Null
+		if self.AtLineEndOrComment() {
+			_ = try self.ConsumeRestOfLine()
+			let kLine = try self.PeekNextBlockLine()
+			if !kLine.isEof && !kLine.isDocMarker && kLine.indent > mapIndent {
+				self.AdvanceToLine(kLine)
+				keyNode = try self.ParseBlockStartAtCurrentPos(mapIndent, depth + 1)
+			}
+		} else {
+			if self.pos < self.src.Len() &&
+					(self.src.ByteAt(self.pos) == b'"' || self.src.ByteAt(self.pos) == b'\'') {
+				isQuotedKey = true
+			}
+			keyNode = try self.ParseInlineOrAnnotatedBlockNode(mapIndent, false, depth + 1)
+		}
+		let keyStr = try ScalarValueToKeyString(keyNode, keyLine)
+		let vLine = try self.PeekNextBlockLine()
+		if !vLine.isEof && !vLine.isDocMarker && vLine.indent == mapIndent &&
+				self.IsExplicitValIndicatorAt(vLine.contentPos) {
+			self.AdvanceToLine(vLine)
+			self.pos += 1
+			self.col += 1
+			val = try self.ParseBlockMappingValue(mapIndent, depth + 1)
+		}
+		var outMerge = mergeMaps
+		if !isQuotedKey && keyStr == "<<" {
+			let ms = match outMerge {
+				.Some(existing) => existing
+				.None => {
+					let fresh: List[Map[String, Value]] = []
+					outMerge = .Some(fresh)
+					fresh
+				}
+			}
+			_ = try self.ApplyMergeValue(val, ms, keyLine)
+		} else {
+			if explicit.Len() > 0 && explicit.Has(keyStr) {
+				return .Err(FormatLineErr(keyLine, "duplicate mapping key '" + keyStr + "'"))
+			}
+			explicit.Set(keyStr, val)
+		}
+		.Ok(outMerge)
 	}
 
 	fun ParseBlockMappingLoop(
@@ -540,7 +142,11 @@ def YamlParser {
 			var handledFast = false
 
 			if !firstEntryInline {
-				let nextLine = try self.PeekNextBlockLine()
+				let nextLine = if self.peekFromPos == self.pos {
+					self.peekInfo
+				} else {
+					try self.PeekNextBlockLine()
+				}
 				if nextLine.isEof || nextLine.isDocMarker || nextLine.indent < mapIndent {
 					break
 				}
@@ -565,40 +171,22 @@ def YamlParser {
 			let keyLine = self.line
 			if handledFast {
 				val = try self.ParseBlockMappingValue(mapIndent, depth + 1)
-			} else if self.IsExplicitKeyIndicatorAt(self.pos) {
-				self.pos += 1
-				self.col += 1
-				self.SkipHorizWs()
-				var keyNode = Value.Null
-				if self.AtLineEndOrComment() {
-					_ = try self.ConsumeRestOfLine()
-					let kLine = try self.PeekNextBlockLine()
-					if !kLine.isEof && !kLine.isDocMarker && kLine.indent > mapIndent {
-						self.AdvanceToLine(kLine)
-						keyNode = try self.ParseBlockStartAtCurrentPos(mapIndent, depth + 1)
-					}
-				} else {
-					if self.pos < self.src.Len() &&
-							(self.src.ByteAt(self.pos) == b'"' || self.src.ByteAt(self.pos) == b'\'') {
-						isQuotedKey = true
-					}
-					keyNode = try self.ParseInlineOrAnnotatedBlockNode(mapIndent, false, depth + 1)
+				if explicit.Len() > 0 && explicit.Has(keyStr) {
+					return .Err(FormatLineErr(keyLine, "duplicate mapping key '" + keyStr + "'"))
 				}
-				keyStr = try ScalarValueToKeyString(keyNode, keyLine)
-				let vLine = try self.PeekNextBlockLine()
-				if !vLine.isEof && !vLine.isDocMarker && vLine.indent == mapIndent &&
-						self.IsExplicitValIndicatorAt(vLine.contentPos) {
-					self.AdvanceToLine(vLine)
-					self.pos += 1
-					self.col += 1
-					val = try self.ParseBlockMappingValue(mapIndent, depth + 1)
-				}
-			} else {
-				let parsedKey = try self.ParseBlockMappingKey()
-				keyStr = parsedKey.key
-				isQuotedKey = parsedKey.isQuoted
-				val = try self.ParseBlockMappingValue(mapIndent, depth + 1)
+				explicit.Set(keyStr, val)
+				continue
 			}
+
+			if self.IsExplicitKeyIndicatorAt(self.pos) {
+				mergeMaps = try self.ParseBlockExplicitKeyEntry(mapIndent, depth, keyLine, explicit, mergeMaps)
+				continue
+			}
+
+			let parsedKey = try self.ParseBlockMappingKey()
+			keyStr = parsedKey.key
+			isQuotedKey = parsedKey.isQuoted
+			val = try self.ParseBlockMappingValue(mapIndent, depth + 1)
 
 			if !isQuotedKey && keyStr == "<<" {
 				let ms = match mergeMaps {
@@ -611,7 +199,7 @@ def YamlParser {
 				}
 				_ = try self.ApplyMergeValue(val, ms, keyLine)
 			} else {
-				if explicit.Has(keyStr) {
+				if explicit.Len() > 0 && explicit.Has(keyStr) {
 					return .Err(FormatLineErr(keyLine, "duplicate mapping key '" + keyStr + "'"))
 				}
 				explicit.Set(keyStr, val)
@@ -623,9 +211,19 @@ def YamlParser {
 
 	fun ParseBlockMappingValue(var self, mapIndent: I64, depth: I64) -> Value ! YamlError {
 		self.SkipHorizWs()
-		if self.AtLineEndOrComment() {
+		let s = self.src
+		let n = s.Len()
+		if self.pos >= n {
+			return .Ok(.Null)
+		}
+		let fb = s.ByteAt(self.pos)
+		if fb == b'\n' || fb == b'#' {
 			_ = try self.ConsumeRestOfLine()
-			let nextLine = try self.PeekNextBlockLine()
+			let nextLine = if self.peekFromPos == self.pos {
+				self.peekInfo
+			} else {
+				try self.PeekNextBlockLine()
+			}
 			if nextLine.isEof || nextLine.isDocMarker {
 				return .Ok(.Null)
 			}
@@ -638,6 +236,15 @@ def YamlParser {
 				return self.ParseBlockSequence(mapIndent, depth)
 			}
 			return .Ok(.Null)
+		}
+		// Fast path for common single-line plain scalars without indicators/anchors/tags.
+		if fb != b'-' && fb != b'&' && fb != b'!' && fb != b'*' && fb != b'|' && fb != b'>' &&
+				fb != b'[' && fb != b'{' && fb != b'"' && fb != b'\'' {
+			if depth > MAX_NESTING_DEPTH {
+				return .Err(FormatLimitErr(self.line, "maximum YAML nesting depth exceeded"))
+			}
+			let raw = try self.ParseBlockPlainScalar(mapIndent)
+			return .Ok(ResolvePlainScalar(raw))
 		}
 		if self.IsBlockSeqIndicatorAt(self.pos) {
 			return .Err(FormatLineErr(self.line, "block sequence cannot start on the same line as a mapping key"))
@@ -656,7 +263,11 @@ def YamlParser {
 
 		for true {
 			if !firstInline {
-				let nextLine = try self.PeekNextBlockLine()
+				let nextLine = if self.peekFromPos == self.pos {
+					self.peekInfo
+				} else {
+					try self.PeekNextBlockLine()
+				}
 				if nextLine.isEof || nextLine.isDocMarker || nextLine.indent < seqIndent {
 					break
 				}
@@ -674,20 +285,24 @@ def YamlParser {
 			self.pos += 1 // '-'
 			self.col += 1
 
-			// Count spaces after '-'
+			// Fast path: 99% of block sequences have a single space after '-'.
 			let spStart = self.pos
-			var spEnd = spStart
-			fixed (s) {
-				// SAFETY: `s` is pinned by `fixed`; `spStart` is in `[0, n]`.
-				unsafe {
-					spEnd = ScanSpacesSimdPtr(s.AsPtr(), spStart, n)
+			if spStart < n && s.ByteAt(spStart) == b' ' && (spStart + 1 >= n || s.ByteAt(spStart + 1) != b' ') {
+				self.pos = spStart + 1
+				self.col += 1
+			} else {
+				var spEnd = spStart
+				fixed (s) {
+					// SAFETY: `s` is pinned for `fixed`; `spStart` is in `[0, n]` and `s.AsPtr()` is valid for `[0, n)`.
+					unsafe {
+						spEnd = ScanSpacesSimdPtr(s.AsPtr(), spStart, n)
+					}
 				}
+				self.col += spEnd - spStart
+				self.pos = spEnd
 			}
-			self.col += spEnd - spStart
-			self.pos = spEnd
 
 			if self.pos < n && s.ByteAt(self.pos) == b'\t' {
-				// Check whether tab is just before comment/EOL or before compact block node
 				var q = self.pos
 				for q < n && IsHorizWs(s.ByteAt(q)) {
 					q += 1
@@ -745,56 +360,15 @@ def YamlParser {
 		self.ParseInlineOrAnnotatedBlockNode(minIndent, false, depth)
 	}
 
-	fun ParseInlineOrAnnotatedBlockNode(
+	@Cold
+	fun ParseAnnotatedBlockNode(
 		var self,
 		minIndent: I64,
 		allowIndentlessSeq: Bool,
 		depth: I64,
+		nodeLine: I64,
 	) -> Value ! YamlError {
-		if depth > MAX_NESTING_DEPTH {
-			return .Err(FormatLimitErr(self.line, "maximum YAML nesting depth exceeded"))
-		}
-		let nodeLine = self.line
 		let s = self.src
-		let n = s.Len()
-		// Fast path: 99% of YAML nodes have no `&anchor` or `!tag`.
-		if self.pos < n {
-			let fb = s.ByteAt(self.pos)
-			if fb != b'&' && fb != b'!' && fb != b'\n' && fb != b'#' {
-				if fb == b'*' {
-					let val = try self.ParseAlias(false, depth)
-					_ = try self.ConsumeRestOfLine()
-					return .Ok(val)
-				}
-				if fb == b'|' || fb == b'>' {
-					let sv = try self.ParseBlockScalar(minIndent)
-					return .Ok(.Str(sv))
-				}
-				if fb == b'[' {
-					let val = try self.ParseFlowSeq(minIndent, depth + 1)
-					_ = try self.ConsumeRestOfLine()
-					return .Ok(val)
-				}
-				if fb == b'{' {
-					let val = try self.ParseFlowMap(minIndent, depth + 1)
-					_ = try self.ConsumeRestOfLine()
-					return .Ok(val)
-				}
-				if fb == b'"' {
-					let sv = try self.ParseDoubleQuoted(minIndent)
-					_ = try self.ConsumeRestOfLine()
-					return .Ok(.Str(sv))
-				}
-				if fb == b'\'' {
-					let sv = try self.ParseSingleQuoted(minIndent)
-					_ = try self.ConsumeRestOfLine()
-					return .Ok(.Str(sv))
-				}
-				let raw = try self.ParseBlockPlainScalar(minIndent)
-				return .Ok(ResolvePlainScalar(raw))
-			}
-		}
-
 		let props = try self.ParseNodeProps(false)
 		_ = try self.StartAnchor(props.anchor, nodeLine)
 
@@ -855,6 +429,59 @@ def YamlParser {
 		.Ok(val)
 	}
 
+	fun ParseInlineOrAnnotatedBlockNode(
+		var self,
+		minIndent: I64,
+		allowIndentlessSeq: Bool,
+		depth: I64,
+	) -> Value ! YamlError {
+		if depth > MAX_NESTING_DEPTH {
+			return .Err(FormatLimitErr(self.line, "maximum YAML nesting depth exceeded"))
+		}
+		let nodeLine = self.line
+		let s = self.src
+		let n = s.Len()
+		// Fast path: 99% of YAML nodes have no `&anchor` or `!tag`.
+		if self.pos < n {
+			let fb = s.ByteAt(self.pos)
+			if fb != b'&' && fb != b'!' && fb != b'\n' && fb != b'#' {
+				if fb == b'*' {
+					let val = try self.ParseAlias(false, depth)
+					_ = try self.ConsumeRestOfLine()
+					return .Ok(val)
+				}
+				if fb == b'|' || fb == b'>' {
+					let sv = try self.ParseBlockScalar(minIndent)
+					return .Ok(.Str(sv))
+				}
+				if fb == b'[' {
+					let val = try self.ParseFlowSeq(minIndent, depth + 1)
+					_ = try self.ConsumeRestOfLine()
+					return .Ok(val)
+				}
+				if fb == b'{' {
+					let val = try self.ParseFlowMap(minIndent, depth + 1)
+					_ = try self.ConsumeRestOfLine()
+					return .Ok(val)
+				}
+				if fb == b'"' {
+					let sv = try self.ParseDoubleQuoted(minIndent)
+					_ = try self.ConsumeRestOfLine()
+					return .Ok(.Str(sv))
+				}
+				if fb == b'\'' {
+					let sv = try self.ParseSingleQuoted(minIndent)
+					_ = try self.ConsumeRestOfLine()
+					return .Ok(.Str(sv))
+				}
+				let raw = try self.ParseBlockPlainScalar(minIndent)
+				return .Ok(ResolvePlainScalar(raw))
+			}
+		}
+
+		self.ParseAnnotatedBlockNode(minIndent, allowIndentlessSeq, depth, nodeLine)
+	}
+
 	// --- Flow Collections (`[...]` and `{...}`) ---
 
 	fun SkipFlowWsAndComments(var self, minIndent: I64) -> Bool ! YamlError {
@@ -871,7 +498,7 @@ def YamlParser {
 		var col = self.col
 		var errKind: I64 = 0 // 1=doc marker, 2=tab indent
 		fixed (s) {
-			// SAFETY: `s` is pinned by `fixed`; `p` stays within `[0, n]`.
+			// SAFETY: `s` is pinned for `fixed`; `sp` is valid for `[0, n)` and every offset read checks bounds against `n`.
 			unsafe {
 				let sp = s.AsPtr()
 				for p < n {

@@ -57,6 +57,202 @@ pub fun FromJsonValue(jv: json.Value) -> Value {
 	}
 }
 
+fun EmitJsonKeyValToList(dst: List[U8], k: String, v: Value) {
+	EmitJsonQuotedToList(dst, k)
+	dst.Push(b':')
+	EmitJsonValueToList(dst, v)
+}
+
+// Emits a `Map` as a deterministic sorted-key JSON object; zero heap allocs & zero hash lookups for `Len() <= 4`.
+fun EmitJsonMapToList(dst: List[U8], m: Map[String, Value]) {
+	let n = m.Len()
+	if n == 0 {
+		AppendRawStr(dst, "{}")
+		return
+	}
+	dst.Push(b'{')
+	if n == 1 {
+		for k, val in m {
+			EmitJsonKeyValToList(dst, k, val)
+		}
+		dst.Push(b'}')
+		return
+	}
+	if n == 2 {
+		var k0 = ""
+		var v0 = Value.Null
+		var k1 = ""
+		var v1 = Value.Null
+		var idx = 0
+		for k, val in m {
+			if idx == 0 {
+				k0 = k
+				v0 = val
+			} else {
+				k1 = k
+				v1 = val
+			}
+			idx += 1
+		}
+		if k0 > k1 {
+			EmitJsonKeyValToList(dst, k1, v1)
+			dst.Push(b',')
+			EmitJsonKeyValToList(dst, k0, v0)
+		} else {
+			EmitJsonKeyValToList(dst, k0, v0)
+			dst.Push(b',')
+			EmitJsonKeyValToList(dst, k1, v1)
+		}
+		dst.Push(b'}')
+		return
+	}
+	if n == 3 {
+		var k0 = ""
+		var v0 = Value.Null
+		var k1 = ""
+		var v1 = Value.Null
+		var k2 = ""
+		var v2 = Value.Null
+		var idx = 0
+		for k, val in m {
+			if idx == 0 {
+				k0 = k
+				v0 = val
+			} else if idx == 1 {
+				k1 = k
+				v1 = val
+			} else {
+				k2 = k
+				v2 = val
+			}
+			idx += 1
+		}
+		if k0 > k1 {
+			let tk = k0
+			let tv = v0
+			k0 = k1
+			v0 = v1
+			k1 = tk
+			v1 = tv
+		}
+		if k1 > k2 {
+			let tk = k1
+			let tv = v1
+			k1 = k2
+			v1 = v2
+			k2 = tk
+			v2 = tv
+		}
+		if k0 > k1 {
+			let tk = k0
+			let tv = v0
+			k0 = k1
+			v0 = v1
+			k1 = tk
+			v1 = tv
+		}
+		EmitJsonKeyValToList(dst, k0, v0)
+		dst.Push(b',')
+		EmitJsonKeyValToList(dst, k1, v1)
+		dst.Push(b',')
+		EmitJsonKeyValToList(dst, k2, v2)
+		dst.Push(b'}')
+		return
+	}
+	if n == 4 {
+		var k0 = ""
+		var v0 = Value.Null
+		var k1 = ""
+		var v1 = Value.Null
+		var k2 = ""
+		var v2 = Value.Null
+		var k3 = ""
+		var v3 = Value.Null
+		var idx = 0
+		for k, val in m {
+			if idx == 0 {
+				k0 = k
+				v0 = val
+			} else if idx == 1 {
+				k1 = k
+				v1 = val
+			} else if idx == 2 {
+				k2 = k
+				v2 = val
+			} else {
+				k3 = k
+				v3 = val
+			}
+			idx += 1
+		}
+		if k0 > k1 {
+			let tk = k0
+			let tv = v0
+			k0 = k1
+			v0 = v1
+			k1 = tk
+			v1 = tv
+		}
+		if k2 > k3 {
+			let tk = k2
+			let tv = v2
+			k2 = k3
+			v2 = v3
+			k3 = tk
+			v3 = tv
+		}
+		if k0 > k2 {
+			let tk = k0
+			let tv = v0
+			k0 = k2
+			v0 = v2
+			k2 = tk
+			v2 = tv
+		}
+		if k1 > k3 {
+			let tk = k1
+			let tv = v1
+			k1 = k3
+			v1 = v3
+			k3 = tk
+			v3 = tv
+		}
+		if k1 > k2 {
+			let tk = k1
+			let tv = v1
+			k1 = k2
+			v1 = v2
+			k2 = tk
+			v2 = tv
+		}
+		EmitJsonKeyValToList(dst, k0, v0)
+		dst.Push(b',')
+		EmitJsonKeyValToList(dst, k1, v1)
+		dst.Push(b',')
+		EmitJsonKeyValToList(dst, k2, v2)
+		dst.Push(b',')
+		EmitJsonKeyValToList(dst, k3, v3)
+		dst.Push(b'}')
+		return
+	}
+	let ks = SortedMapKeys(m)
+	var i = 0
+	for i < ks.Len() {
+		if i > 0 {
+			dst.Push(b',')
+		}
+		let k = ks[i]
+		if let .Some(cv) = m.Get(k) {
+			EmitJsonKeyValToList(dst, k, cv)
+		} else {
+			EmitJsonQuotedToList(dst, k)
+			AppendRawStr(dst, ":null")
+		}
+		i += 1
+	}
+	dst.Push(b'}')
+}
+
 fun EmitJsonValueToList(dst: List[U8], v: Value) {
 	match v {
 		.Null => AppendRawStr(dst, "null")
@@ -88,26 +284,7 @@ fun EmitJsonValueToList(dst: List[U8], v: Value) {
 			}
 			dst.Push(b']')
 		}
-		.Map(m) => {
-			dst.Push(b'{')
-			let ks = SortedMapKeys(m)
-			var i = 0
-			for i < ks.Len() {
-				if i > 0 {
-					dst.Push(b',')
-				}
-				let k = ks[i]
-				EmitJsonQuotedToList(dst, k)
-				dst.Push(b':')
-				if let .Some(cv) = m.Get(k) {
-					EmitJsonValueToList(dst, cv)
-				} else {
-					AppendRawStr(dst, "null")
-				}
-				i += 1
-			}
-			dst.Push(b'}')
-		}
+		.Map(m) => EmitJsonMapToList(dst, m)
 	}
 }
 
@@ -120,7 +297,7 @@ pub fun ToJsonInto(v: Value, dst: List[U8]) -> I64 {
 
 /// Serializes a YAML `Value` into a compact RFC 8259 JSON string (deterministic sorted object keys).
 pub fun ToJson(v: Value) -> String {
-	let dst = List[U8].WithCapacity(256)
+	let dst = List[U8].WithCapacity(ClampInitCap(EstimateOutputCap(v, 3)))
 	EmitJsonValueToList(dst, v)
 	String.FromBytes(dst.AsSlice())
 }
@@ -133,7 +310,7 @@ fun JsonLineForOffset(src: String, offset: I64) -> I64 {
 	}
 	var line: I64 = 1
 	fixed (src) {
-		// SAFETY: `src` is pinned by `fixed`; `limit <= src.Len()`.
+		// SAFETY: `src` is pinned for `fixed`; `limit` is clamped to `[0, src.Len()]` and `sp` is valid for `[0, limit)`.
 		unsafe {
 			let sp = src.AsPtr()
 			var p = FindByteSimdPtr(sp, 0, limit, b'\n')
@@ -146,9 +323,25 @@ fun JsonLineForOffset(src: String, offset: I64) -> I64 {
 	line
 }
 
+@Cold
+fun FromJsonErrorFallback(src: String) -> Value ! YamlError {
+	match json.Value.Parse(src) {
+		.Ok(jv) => .Ok(FromJsonValue(jv))
+		.Err(je) => {
+			let line = JsonLineForOffset(src, je.offset)
+			.Err(YamlError{
+				kind: je.kind.ToString()
+				message: je.message
+				line: line
+				offset: je.offset
+			})
+		}
+	}
+}
+
 /// Parses a strict RFC 8259 JSON string into a YAML `Value` AST.
 /// Duplicate object keys, trailing commas, unquoted keys, raw control characters, and trailing
-/// garbage are rejected via `std.json.Value.Parse`, mapped to a structured `YamlError`.
+/// garbage are rejected via strict RFC 8259 validation, mapped to a structured `YamlError`.
 pub fun FromJson(raw: String) -> Value ! YamlError {
 	if !IsValidUtf8Fast(raw) {
 		return .Err(YamlError{
@@ -168,16 +361,8 @@ pub fun FromJson(raw: String) -> Value ! YamlError {
 	} else {
 		raw.Slice(start, raw.Len())
 	}
-	match json.Value.Parse(src) {
-		.Ok(jv) => .Ok(FromJsonValue(jv))
-		.Err(je) => {
-			let line = JsonLineForOffset(src, je.offset)
-			.Err(YamlError{
-				kind: je.kind.ToString()
-				message: je.message
-				line: line
-				offset: je.offset
-			})
-		}
+	if let .Some(v) = TryParseJsonDirect(src) {
+		return .Ok(v)
 	}
+	FromJsonErrorFallback(src)
 }

@@ -10,7 +10,7 @@ fun TryParseYamlHexInt(digits: String) -> ?I64 {
 	var acc: I64 = 0
 	var ok = true
 	fixed (digits) {
-		// SAFETY: `digits` is pinned by `fixed`; `digits.AsPtr()` is valid for `[0, n)`.
+		// SAFETY: `digits` is pinned for `fixed`; `dp` is valid for `[0, n)` with 1-byte alignment and `i` stays in `[0, n)`.
 		unsafe {
 			let dp = digits.AsPtr()
 			var i = 0
@@ -41,7 +41,7 @@ fun TryParseYamlOctInt(digits: String) -> ?I64 {
 	var acc: I64 = 0
 	var ok = true
 	fixed (digits) {
-		// SAFETY: `digits` is pinned by `fixed`; `digits.AsPtr()` is valid for `[0, n)`.
+		// SAFETY: `digits` is pinned for `fixed`; `dp` is valid for `[0, n)` with 1-byte alignment and `i` stays in `[0, n)`.
 		unsafe {
 			let dp = digits.AsPtr()
 			var i = 0
@@ -77,7 +77,7 @@ fun TryParseYamlDecInt(tok: String) -> ?I64 {
 	var acc: U64 = 0u64
 	var ok = true
 	fixed (tok) {
-		// SAFETY: `tok` is pinned by `fixed`; `tok.AsPtr()` is valid for `[0, n)`.
+		// SAFETY: `tok` is pinned for `fixed`; `tp` is valid for `[0, n)` with 1-byte alignment and `i` stays in `[0, n)`.
 		unsafe {
 			let tp = tok.AsPtr()
 			var i = 0
@@ -151,7 +151,7 @@ fun TryParseYamlFloat(tok: String) -> ?F64 {
 	var fastVal: F64 = 0.0
 	var needSlow = false
 	fixed (tok) {
-		// SAFETY: `tok` is pinned by `fixed`; `tok.AsPtr()` is valid for `[0, n)`.
+		// SAFETY: `tok` is pinned for `fixed`; `tp` is valid for `[0, n)` with 1-byte alignment and `i` stays in `[0, n)`.
 		unsafe {
 			let tp = tok.AsPtr()
 			var p = 0
@@ -429,7 +429,7 @@ fun NormalizeYamlCr(raw: String, start: I64, firstCr: I64) -> String {
 			break
 		}
 		fixed (raw) {
-			// SAFETY: `raw` is pinned by `fixed`; `segStart` is in `[0, rn)`.
+			// SAFETY: `raw` is pinned for `fixed`; `segStart` is in `[0, rn)` and `raw.AsPtr()` is valid for `[0, rn)`.
 			unsafe {
 				pos = FindByteSimdPtr(raw.AsPtr(), segStart, rn, b'\r')
 			}
@@ -458,7 +458,7 @@ fun PreprocessYamlInput(raw: String) -> String ! YamlError {
 	}
 	var firstCr = rn
 	fixed (raw) {
-		// SAFETY: `raw` is pinned by `fixed`; `start` is in `[0, rn]`.
+		// SAFETY: `raw` is pinned for `fixed`; `start` is in `[0, rn]` and `raw.AsPtr()` is valid for `[0, rn)`.
 		unsafe {
 			firstCr = FindByteSimdPtr(raw.AsPtr(), start, rn, b'\r')
 		}
@@ -494,7 +494,7 @@ fun PreprocessYamlSlice(raw: Slice[U8]) -> String ! YamlError {
 	let sn = s.Len()
 	var firstCr = sn
 	fixed (s) {
-		// SAFETY: `s` is pinned by `fixed`; `s.AsPtr()` is valid for `[0, sn)`.
+		// SAFETY: `s` is pinned for `fixed`; `s.AsPtr()` is valid for `[0, sn)` with 1-byte alignment.
 		unsafe {
 			firstCr = FindByteSimdPtr(s.AsPtr(), 0, sn, b'\r')
 		}

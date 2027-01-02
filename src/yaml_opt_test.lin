@@ -1,0 +1,121 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestDirectJsonParserEdgeCases(t: ^testing.Test) {
+	// Escapes, surrogate pairs, long SIMD strings, numbers, I64.MIN, scientific notation, empty containers.
+	let raw = #"""
+		{
+		  "empty_obj": {},
+		  "empty_arr": [],
+		  "escapes": "quote:\" slash:\\ fwd:\/ bs:\b ff:\f nl:\n cr:\r tab:\t ascii:\u0041 rocket:\uD83D\uDE80",
+		  "long_plain": "0123456789abcdef_0123456789abcdef_plain_simd_fast_path",
+		  "long_esc": "0123456789abcdef_prefix\n0123456789abcdef_suffix",
+		  "min_i64": -9223372036854775808,
+		  "max_i64": 9223372036854775807,
+		  "big_flt": 999999999999999999999999,
+		  "sci": -2.5E+3,
+		  "neg_zero": -0,
+		  "flags": [true, false, null]
+		}
+		"""#
+	let doc = match FromJson(raw) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected FromJson error: " + e.ToString())
+			.Null
+		}
+	}
+	t.Equal(
+		doc.GetStringOr("escapes", ""),
+		"quote:\" slash:\\ fwd:/ bs:\x08 ff:\x0C nl:\n cr:\r tab:\t ascii:A rocket:🚀",
+	)
+	t.Equal(doc.GetStringOr("long_plain", ""), "0123456789abcdef_0123456789abcdef_plain_simd_fast_path")
+	t.Equal(doc.GetStringOr("long_esc", ""), "0123456789abcdef_prefix\n0123456789abcdef_suffix")
+	t.Equal(doc.GetIntOr("min_i64", 0), -9223372036854775807 - 1)
+	t.Equal(doc.GetIntOr("max_i64", 0), 9223372036854775807)
+	t.Assert(doc.GetFloatOr("big_flt", 0.0) > 1e23)
+	t.Equal(doc.GetFloatOr("sci", 0.0), -2500.0)
+	t.Equal(doc.GetFloatOr("neg_zero", 1.0), 0.0)
+	t.Equal(doc.GetBoolOr("flags.0", false), true)
+	t.Equal(doc.GetBoolOr("flags.1", true), false)
+	t.Assert(match doc.GetPath("flags.2") {
+		.Some(v) => v.IsNull()
+		.None => false
+	})
+
+	// Strict rejections must still fall back to exact structured std.json errors.
+	for bad in [
+		#"{"bad":"\uD83D"}"#,
+		#"{"bad":"\uDE80"}"#,
+		#"{"bad":"\q"}"#,
+		#"{"bad":1.}"#,
+		#"{"bad":1e}"#,
+		#"{"bad":01}"#,
+		#"{"bad":+1}"#,
+	] {
+		if let .Ok(_) = FromJson(bad) {
+			t.Fail("expected FromJson rejection for: " + bad)
+		}
+	}
+	let depth129 = "[".Repeat(129) + "]".Repeat(129)
+	if let .Ok(_) = FromJson(depth129) {
+		t.Fail("expected FromJson rejection for depth > 128")
+	}
+}
+
+@Test
+fun TestFastKeyNormalizationAndSmallMapSorting(t: ^testing.Test) {
+	// Keys starting with n/N/t/T/f/F: ordinary identifiers stay fast, Core Schema keywords normalize.
+	let src = """
+		name: alpha
+		tier: backend
+		from: src
+		true_flag: 1
+		Null: normalized_null
+		TRUE: normalized_true
+		False: normalized_false
+		"""
+	let doc = match Parse(src) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("unexpected Parse error: " + e.ToString())
+			.Null
+		}
+	}
+	t.Equal(doc.GetStringOr("name", ""), "alpha")
+	t.Equal(doc.GetStringOr("tier", ""), "backend")
+	t.Equal(doc.GetStringOr("from", ""), "src")
+	t.Equal(doc.GetIntOr("true_flag", 0), 1)
+	t.Equal(doc.GetStringOr("null", ""), "normalized_null")
+	t.Equal(doc.GetStringOr("true", ""), "normalized_true")
+	t.Equal(doc.GetStringOr("false", ""), "normalized_false")
+
+	// Verify deterministic sorted output for 1-, 2-, 3-, 4-, and 5-key maps in both Format and ToJson.
+	let m1: Map[String, Value] = ["only": .Int(1)]
+	t.Equal(ToJson(.Map(m1)), #"{"only":1}"#)
+	t.Equal(Format(.Map(m1)), "only: 1\n")
+
+	let m2: Map[String, Value] = ["z": .Int(2), "a": .Int(1)]
+	t.Equal(ToJson(.Map(m2)), #"{"a":1,"z":2}"#)
+	t.Equal(Format(.Map(m2)), "a: 1\nz: 2\n")
+
+	let m3: Map[String, Value] = ["c": .Int(3), "a": .Int(1), "b": .Int(2)]
+	t.Equal(ToJson(.Map(m3)), #"{"a":1,"b":2,"c":3}"#)
+	t.Equal(Format(.Map(m3)), "a: 1\nb: 2\nc: 3\n")
+
+	let m4: Map[String, Value] = ["d": .Int(4), "b": .Int(2), "c": .Int(3), "a": .Int(1)]
+	t.Equal(ToJson(.Map(m4)), #"{"a":1,"b":2,"c":3,"d":4}"#)
+	t.Equal(Format(.Map(m4)), "a: 1\nb: 2\nc: 3\nd: 4\n")
+
+	let m5: Map[String, Value] = [
+		"e": .Int(5),
+		"c": .Int(3),
+		"a": .Int(1),
+		"d": .Int(4),
+		"b": .Int(2),
+	]
+	t.Equal(ToJson(.Map(m5)), #"{"a":1,"b":2,"c":3,"d":4,"e":5}"#)
+	t.Equal(Format(.Map(m5)), "a: 1\nb: 2\nc: 3\nd: 4\ne: 5\n")
+}

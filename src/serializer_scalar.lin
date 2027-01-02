@@ -1,0 +1,449 @@
+// --- YAML 1.2 Scalar Formatting & Plain-Safety Emitters ---
+
+fun FormatYamlFloat(f: F64) -> String {
+	let dst = List[U8].WithCapacity(32)
+	AppendYamlFloatToList(dst, f)
+	String.FromBytes(dst.AsSlice())
+}
+
+fun AppendYamlFixedDecimalToList(dst: List[U8], q: U64, fracDigits: I64, neg: Bool) {
+	if neg {
+		dst.Push(b'-')
+	}
+	var buf: Array[U8, 24] = [
+		0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+		0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+	]
+	var cur = q
+	var idx = 24
+	for cur > 0u64 {
+		idx -= 1
+		buf[idx] = (b'0' as U64 + cur % 10u64) as U8
+		cur = cur / 10u64
+	}
+	let dLen = 24 - idx
+	if dLen > fracDigits {
+		let intLen = dLen - fracDigits
+		let base = dst.Len()
+		dst.Reserve(dLen + 1)
+		fixed (dst) {
+			// SAFETY: `dst` is pinned by `fixed`; `dst.Reserve(dLen + 1)` ensures capacity >= `base + dLen + 1` and `idx` in `[0, 24)`.
+			unsafe {
+				let dp = dst.AsPtr() + base
+				var i = 0
+				for i < intLen {
+					*(dp + i) = buf[idx + i]
+					i += 1
+				}
+				*(dp + intLen) = b'.'
+				var j = 0
+				for j < fracDigits {
+					*(dp + intLen + 1 + j) = buf[idx + intLen + j]
+					j += 1
+				}
+				dst.SetLen(base + dLen + 1)
+			}
+		}
+	} else {
+		let zeros = fracDigits - dLen
+		let total = 2 + zeros + dLen
+		let base = dst.Len()
+		dst.Reserve(total)
+		fixed (dst) {
+			// SAFETY: `dst` is pinned by `fixed`; `dst.Reserve(total)` ensures capacity >= `base + total` and `idx` in `[0, 24)`.
+			unsafe {
+				let dp = dst.AsPtr() + base
+				*dp = b'0'
+				*(dp + 1) = b'.'
+				var z = 0
+				for z < zeros {
+					*(dp + 2 + z) = b'0'
+					z += 1
+				}
+				var i = 0
+				for i < dLen {
+					*(dp + 2 + zeros + i) = buf[idx + i]
+					i += 1
+				}
+				dst.SetLen(base + total)
+			}
+		}
+	}
+}
+
+fun AppendYamlFloatToList(dst: List[U8], f: F64) {
+	if f != f {
+		AppendRawStr(dst, ".nan")
+		return
+	}
+	let posInf = 1.0 / 0.0
+	let negInf = -1.0 / 0.0
+	if f == posInf {
+		AppendRawStr(dst, ".inf")
+		return
+	}
+	if f == negInf {
+		AppendRawStr(dst, "-.inf")
+		return
+	}
+	if f == 0.0 {
+		AppendRawStr(dst, f.ToString())
+		if dst.Len() > 0 && dst[dst.Len() - 1] == b'0' && (dst.Len() < 2 || dst[dst.Len() - 2] != b'.') {
+			AppendRawStr(dst, ".0")
+		}
+		return
+	}
+	let neg = f < 0.0
+	let mag = if neg { -f } else { f }
+
+	// Fast zero-alloc path for exact whole-number floats in [1, 1e15).
+	if mag >= 1.0 && mag < 1000000000000000.0 {
+		let iv = mag as U64
+		if iv as F64 == mag {
+			if neg {
+				dst.Push(b'-')
+			}
+			AppendU64ToList(dst, iv)
+			AppendRawStr(dst, ".0")
+			return
+		}
+	}
+
+	// Fast zero-alloc path for exact short decimals in [0.0001, 1e8) (1..6 fractional digits).
+	if mag >= 0.0001 && mag < 100000000.0 {
+		var k = 1
+		for k <= 6 {
+			let p10 = YAML_POW10_F64[k]
+			let q = (mag * p10 + 0.5) as U64
+			if q > 0u64 && q % 10u64 != 0u64 && q <= 9007199254740991u64 {
+				if q as F64 / p10 == mag {
+					AppendYamlFixedDecimalToList(dst, q, k, neg)
+					return
+				}
+			}
+			k += 1
+		}
+	}
+
+	let raw = f.ToString()
+	if raw == "inf" || raw == "+inf" {
+		AppendRawStr(dst, ".inf")
+		return
+	}
+	if raw == "-inf" {
+		AppendRawStr(dst, "-.inf")
+		return
+	}
+	if raw == "nan" || raw == "+nan" || raw == "-nan" {
+		AppendRawStr(dst, ".nan")
+		return
+	}
+	AppendRawStr(dst, raw)
+	let rn = raw.Len()
+	var hasDotOrExp = false
+	fixed (raw) {
+		// SAFETY: `raw` is pinned for `fixed`; `raw.AsPtr()` is valid for `[0, rn)` with 1-byte alignment.
+		unsafe {
+			let rp = raw.AsPtr()
+			var i = 0
+			for i < rn {
+				let b = *(rp + i)
+				if b == b'.' || b == b'e' || b == b'E' {
+					hasDotOrExp = true
+					break
+				}
+				i += 1
+			}
+		}
+	}
+	if !hasDotOrExp {
+		AppendRawStr(dst, ".0")
+	}
+}
+
+@NoGC
+fun IsYamlIndicatorStart(b: U8) -> Bool {
+	YAML_INDICATOR_START_LUT[b as I64] != 0u8
+}
+
+fun CanEmitBlockLiteral(s: String) -> Bool {
+	let n = s.Len()
+	if n == 0 {
+		return false
+	}
+	let first = s.ByteAt(0)
+	if first == b' ' || first == b'\t' || first == b'\n' {
+		return false
+	}
+	if n >= 2 && s.ByteAt(n - 1) == b'\n' && s.ByteAt(n - 2) == b'\n' {
+		return false
+	}
+	var hasNl = false
+	var ok = true
+	var nonAsciiIdx = n
+	fixed (s) {
+		// SAFETY: `s` is pinned for `fixed`; `s.AsPtr()` is valid for `[0, n)` with 1-byte alignment.
+		unsafe {
+			let sp = s.AsPtr()
+			var i = 0
+			for i < n {
+				let b = *(sp + i)
+				if b == b'\n' {
+					hasNl = true
+				} else if b >= 0x80 as U8 {
+					if nonAsciiIdx == n {
+						nonAsciiIdx = i
+					}
+				} else if b != b'\t' && (b < 0x20 as U8 || b == 0x7F as U8) {
+					ok = false
+					break
+				}
+				i += 1
+			}
+		}
+	}
+	if !ok || !hasNl {
+		return false
+	}
+	if nonAsciiIdx < n && !s.Slice(nonAsciiIdx, n).IsValidUtf8() {
+		return false
+	}
+	true
+}
+
+@Cold
+fun EmitYamlKeyColonSlowToList(dst: List[U8], k: String, base: I64, ok: Bool, nonAsciiIdx: I64, first: U8) {
+	let n = k.Len()
+	if ok {
+		var valid = true
+		if nonAsciiIdx < n && !k.Slice(nonAsciiIdx, n).IsValidUtf8() {
+			valid = false
+		}
+		if valid && CORE_SCHEMA_START_LUT[first as I64] != 0u8 {
+			valid = match ResolvePlainScalar(k) {
+				.Str(resolved) => resolved == k
+				_ => false
+			}
+		}
+		if valid {
+			// SAFETY: caller reserved `n + 2` bytes at `base` and initialized `[base, base + n)` before calling this fallback.
+			unsafe {
+				dst.SetLen(base + n)
+			}
+			dst.Push(b':')
+			return
+		}
+	}
+	EmitDoubleQuotedYamlToList(dst, k)
+	dst.Push(b':')
+}
+
+// Single-pass optimistic fused key emitter: validates plain-key safety while copying directly into `dst`.
+fun EmitYamlKeyColonToList(dst: List[U8], k: String) {
+	let n = k.Len()
+	if n > 0 {
+		let first = k.ByteAt(0)
+		let last = k.ByteAt(n - 1)
+		if !IsHorizWs(first) && !IsHorizWs(last) && !IsYamlIndicatorStart(first) &&
+				last != b':' &&
+				!(first == b'-' && n >= 3 && k.ByteAt(1) == b'-' && k.ByteAt(2) == b'-') &&
+				!(first == b'.' && n >= 3 && k.ByteAt(1) == b'.' && k.ByteAt(2) == b'.') &&
+				!(n == 2 && first == b'<' && last == b'<') {
+			let base = dst.Len()
+			dst.Reserve(n + 2)
+			var ok = true
+			var nonAsciiIdx = n
+			fixed (dst, k) {
+				// SAFETY: `dst` and `k` are pinned by `fixed`; `dst.Reserve(n + 2)` ensures capacity >= `base + n + 2` and `kp` is valid for `[0, n)`.
+				unsafe {
+					let dp = dst.AsPtr() + base
+					let kp = k.AsPtr()
+					var i = 0
+					for i < n {
+						let b = *(kp + i)
+						if YAML_PLAIN_KEY_FAST_LUT[b as I64] != 0u8 {
+							*(dp + i) = b
+							i += 1
+							continue
+						}
+						if b >= 0x80 as U8 {
+							if nonAsciiIdx == n {
+								nonAsciiIdx = i
+							}
+							*(dp + i) = b
+							i += 1
+							continue
+						}
+						if b == b'#' && (i == 0 || !IsHorizWs(*(kp + i - 1))) {
+							*(dp + i) = b
+							i += 1
+							continue
+						}
+						ok = false
+						break
+					}
+					if ok && nonAsciiIdx == n && CORE_SCHEMA_START_LUT[first as I64] == 0u8 {
+						*(dp + n) = b':'
+						dst.SetLen(base + n + 1)
+						return
+					}
+				}
+			}
+			EmitYamlKeyColonSlowToList(dst, k, base, ok, nonAsciiIdx, first)
+			return
+		}
+	}
+	EmitDoubleQuotedYamlToList(dst, k)
+	dst.Push(b':')
+}
+
+fun EmitBlockLiteralStringToList(dst: List[U8], s: String, contentIndent: I64) {
+	let endsNl = s.Len() > 0 && s.ByteAt(s.Len() - 1) == b'\n'
+	if endsNl {
+		AppendRawStr(dst, "|\n")
+	} else {
+		AppendRawStr(dst, "|-\n")
+	}
+	let bodyEnd = if endsNl { s.Len() - 1 } else { s.Len() }
+	var lineStart = 0
+	for lineStart <= bodyEnd {
+		var nl = bodyEnd
+		if lineStart < bodyEnd {
+			fixed (s) {
+				// SAFETY: `s` is pinned for `fixed`; `lineStart` is in `[0, bodyEnd)` and `bodyEnd <= s.Len()`.
+				unsafe {
+					nl = FindByteSimdPtr(s.AsPtr(), lineStart, bodyEnd, b'\n')
+				}
+			}
+		}
+		if nl > lineStart {
+			AppendSpacesToList(dst, contentIndent)
+			AppendRawSubstr(dst, s, lineStart, nl)
+		}
+		dst.Push(b'\n')
+		if nl >= bodyEnd {
+			break
+		}
+		lineStart = nl + 1
+	}
+}
+
+@Cold
+fun EmitYamlStringScalarSlowToList(
+	dst: List[U8],
+	s: String,
+	blockContentIndent: I64,
+	base: I64,
+	ok: Bool,
+	sawNl: Bool,
+	nonAsciiIdx: I64,
+	first: U8,
+) {
+	let n = s.Len()
+	if ok {
+		var valid = true
+		if nonAsciiIdx < n && !s.Slice(nonAsciiIdx, n).IsValidUtf8() {
+			valid = false
+		}
+		if valid && CORE_SCHEMA_START_LUT[first as I64] != 0u8 {
+			valid = match ResolvePlainScalar(s) {
+				.Str(resolved) => resolved == s
+				_ => false
+			}
+		}
+		if valid {
+			// SAFETY: caller reserved `n + 1` bytes at `base` and initialized `[base, base + n)` before calling this fallback.
+			unsafe {
+				dst.SetLen(base + n)
+			}
+			dst.Push(b'\n')
+			return
+		}
+	}
+	if sawNl && CanEmitBlockLiteral(s) {
+		EmitBlockLiteralStringToList(dst, s, blockContentIndent)
+		return
+	}
+	EmitDoubleQuotedYamlToList(dst, s)
+	dst.Push(b'\n')
+}
+
+// Single-pass optimistic fused string scalar emitter: checks plain safety & newline while copying into `dst`.
+fun EmitYamlStringScalarToList(dst: List[U8], s: String, blockContentIndent: I64) {
+	let n = s.Len()
+	if n == 0 {
+		AppendRawStr(dst, "\"\"\n")
+		return
+	}
+	let first = s.ByteAt(0)
+	let last = s.ByteAt(n - 1)
+	if !IsHorizWs(first) && !IsHorizWs(last) && !IsYamlIndicatorStart(first) && last != b':' &&
+			!(first == b'-' && n >= 3 && s.ByteAt(1) == b'-' && s.ByteAt(2) == b'-') &&
+			!(first == b'.' && n >= 3 && s.ByteAt(1) == b'.' && s.ByteAt(2) == b'.') {
+		let base = dst.Len()
+		dst.Reserve(n + 1)
+		var ok = true
+		var sawNl = false
+		var nonAsciiIdx = n
+		fixed (dst, s) {
+			// SAFETY: `dst` and `s` are pinned by `fixed`; `dst.Reserve(n + 1)` ensures capacity >= `base + n + 1` and `sp` is valid for `[0, n)`.
+			unsafe {
+				let dp = dst.AsPtr() + base
+				let sp = s.AsPtr()
+				var i = 0
+				for i < n {
+					let b = *(sp + i)
+					if YAML_PLAIN_VAL_FAST_LUT[b as I64] != 0u8 {
+						*(dp + i) = b
+						i += 1
+						continue
+					}
+					if b >= 0x80 as U8 {
+						if nonAsciiIdx == n {
+							nonAsciiIdx = i
+						}
+						*(dp + i) = b
+						i += 1
+						continue
+					}
+					if b == b':' {
+						if i + 1 < n && IsHorizWs(*(sp + i + 1)) {
+							ok = false
+							break
+						}
+						*(dp + i) = b
+						i += 1
+						continue
+					}
+					if b == b'#' {
+						if i > 0 && IsHorizWs(*(sp + i - 1)) {
+							ok = false
+							break
+						}
+						*(dp + i) = b
+						i += 1
+						continue
+					}
+					if b == b'\n' {
+						sawNl = true
+					}
+					ok = false
+					break
+				}
+				if ok && nonAsciiIdx == n && CORE_SCHEMA_START_LUT[first as I64] == 0u8 {
+					*(dp + n) = b'\n'
+					dst.SetLen(base + n + 1)
+					return
+				}
+			}
+		}
+		EmitYamlStringScalarSlowToList(dst, s, blockContentIndent, base, ok, sawNl, nonAsciiIdx, first)
+		return
+	}
+	if CanEmitBlockLiteral(s) {
+		EmitBlockLiteralStringToList(dst, s, blockContentIndent)
+		return
+	}
+	EmitDoubleQuotedYamlToList(dst, s)
+	dst.Push(b'\n')
+}

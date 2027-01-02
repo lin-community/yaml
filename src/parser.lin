@@ -39,28 +39,25 @@ struct YamlParser {
 	pos: I64
 	line: I64
 	col: I64
-	anchors: Map[String, Value]
-	activeAnchors: Set[String]
-	aliasCountBox: List[I64]
-	stateUsed: Bool
+	anchors: ?Map[String, Value]
+	activeAnchors: ?Set[String]
+	aliasNodes: I64
+	aliasBytes: I64
 	peekFromPos: I64
 	peekInfo: BlockLineInfo
 }
 
 def YamlParser {
 	fun New(src: String) -> YamlParser {
-		let anchors: Map[String, Value] = [:]
-		let active = Set[String].New()
-		let countBox: List[I64] = [0, 0]
 		YamlParser{
 			src: src
 			pos: 0
 			line: 1
 			col: 0
-			anchors: anchors
-			activeAnchors: active
-			aliasCountBox: countBox
-			stateUsed: false
+			anchors: .None
+			activeAnchors: .None
+			aliasNodes: 0
+			aliasBytes: 0
 			peekFromPos: -1
 			peekInfo: BlockLineInfo{
 				isEof: true
@@ -73,14 +70,10 @@ def YamlParser {
 	}
 
 	fun ResetDocumentState(var self) {
-		if self.stateUsed {
-			let freshAnchors: Map[String, Value] = [:]
-			self.anchors = freshAnchors
-			self.activeAnchors = Set[String].New()
-			self.stateUsed = false
-		}
-		self.aliasCountBox.Set(0, 0)
-		self.aliasCountBox.Set(1, 0)
+		self.anchors = .None
+		self.activeAnchors = .None
+		self.aliasNodes = 0
+		self.aliasBytes = 0
 	}
 
 	fun AdvanceByte(var self) {
@@ -115,8 +108,20 @@ def YamlParser {
 		if b0 != b' ' && b0 != b'\t' {
 			return
 		}
+		p += 1
+		if p >= n {
+			self.col += 1
+			self.pos = p
+			return
+		}
+		let b1 = s.ByteAt(p)
+		if b1 != b' ' && b1 != b'\t' {
+			self.col += 1
+			self.pos = p
+			return
+		}
 		fixed (s) {
-			// SAFETY: `s` is pinned by `fixed`; `p` stays within `[0, n)`.
+			// SAFETY: `s` is pinned for `fixed`; `s.AsPtr()` is valid for `[0, n)` and `p` advances while `p < n`.
 			unsafe {
 				let sp = s.AsPtr()
 				p += 1
@@ -145,11 +150,20 @@ def YamlParser {
 		let s = self.src
 		let n = s.Len()
 		var p = self.pos
+		if p >= n {
+			return .Ok(true)
+		}
+		if s.ByteAt(p) == b'\n' {
+			self.pos = p + 1
+			self.line += 1
+			self.col = 0
+			return .Ok(true)
+		}
 		var ln = self.line
 		var col = self.col
 		var errCode: I64 = 0 // 1=comment without ws, 2=trailing content
 		fixed (s) {
-			// SAFETY: `s` is pinned by `fixed`; `p` stays within `[0, n]`.
+			// SAFETY: `s` is pinned for `fixed`; `sp` is valid for `[0, n)` and `p` stays within `[0, n]` with `p > 0` checked before `*(sp + p - 1)`.
 			unsafe {
 				let sp = s.AsPtr()
 				var hadWs = col == 0 || (p > 0 && IsHorizWs(*(sp + p - 1)))
@@ -213,7 +227,7 @@ def YamlParser {
 			line: curLine
 		}
 		fixed (s) {
-			// SAFETY: `s` is pinned by `fixed`; `p` stays within `[0, n]`.
+			// SAFETY: `s` is pinned for `fixed`; `sp` is valid for `[0, n)` and every offset read checks remaining length against `n`.
 			unsafe {
 				let sp = s.AsPtr()
 				for p < n {
@@ -326,19 +340,79 @@ def YamlParser {
 		if name == "" {
 			return .Ok(true)
 		}
-		if self.activeAnchors.Has(name) {
+		let active = match self.activeAnchors {
+			.Some(s) => s
+			.None => {
+				let fresh = Set[String].New()
+				self.activeAnchors = .Some(fresh)
+				fresh
+			}
+		}
+		if active.Has(name) {
 			return .Err(FormatLineErr(lineNum, "cyclic nested anchor '&" + name + "'"))
 		}
-		self.activeAnchors.Add(name)
-		self.stateUsed = true
+		active.Add(name)
 		.Ok(true)
 	}
 
 	fun FinishAnchor(var self, name: String, val: Value) {
 		if name != "" {
-			_ = self.activeAnchors.Delete(name)
-			self.anchors.Set(name, val)
-			self.stateUsed = true
+			if let .Some(active) = self.activeAnchors {
+				_ = active.Delete(name)
+			}
+			let anchors = match self.anchors {
+				.Some(m) => m
+				.None => {
+					let fresh: Map[String, Value] = Map[String, Value].WithCapacity(4)
+					self.anchors = .Some(fresh)
+					fresh
+				}
+			}
+			anchors.Set(name, val)
+		}
+	}
+
+	@Cold
+	fun CloneAliasValue(var self, v: Value, lineNum: I64, depth: I64) -> Value ! YamlError {
+		if depth > MAX_NESTING_DEPTH {
+			return .Err(FormatLimitErr(lineNum, "maximum YAML nesting depth exceeded during alias expansion"))
+		}
+		self.aliasNodes += 1
+		if self.aliasNodes > MAX_ALIAS_EXPANSION_NODES {
+			return .Err(FormatLimitErr(lineNum, "alias expansion limit exceeded (potential YAML bomb)"))
+		}
+		match v {
+			.Null => .Ok(.Null)
+			.Bool(b) => .Ok(.Bool(b))
+			.Int(n) => .Ok(.Int(n))
+			.Float(f) => .Ok(.Float(f))
+			.Str(s) => {
+				self.aliasBytes += s.Len()
+				if self.aliasBytes > MAX_ALIAS_EXPANSION_BYTES {
+					return .Err(FormatLimitErr(lineNum, "alias expansion byte budget exceeded (potential YAML bomb)"))
+				}
+				.Ok(.Str(s))
+			}
+			.Seq(items) => {
+				let out: List[Value] = List[Value].WithCapacity(items.Len())
+				for item in items {
+					let cloned = try self.CloneAliasValue(item, lineNum, depth + 1)
+					out.Push(cloned)
+				}
+				.Ok(.Seq(out))
+			}
+			.Map(m) => {
+				let out: Map[String, Value] = Map[String, Value].WithCapacity(m.Len())
+				for k, cv in m {
+					self.aliasBytes += k.Len()
+					if self.aliasBytes > MAX_ALIAS_EXPANSION_BYTES {
+						return .Err(FormatLimitErr(lineNum, "alias expansion byte budget exceeded (potential YAML bomb)"))
+					}
+					let cloned = try self.CloneAliasValue(cv, lineNum, depth + 1)
+					out.Set(k, cloned)
+				}
+				.Ok(.Map(out))
+			}
 		}
 	}
 
@@ -426,134 +500,16 @@ def YamlParser {
 			return .Err(FormatLineErr(aliasLine, "expected alias name after '*'"))
 		}
 		let name = self.src.Slice(start, self.pos)
-		if self.activeAnchors.Has(name) {
-			return .Err(FormatLineErr(aliasLine, "cyclic alias reference '*" + name + "' is not supported"))
-		}
-		match self.anchors.Get(name) {
-			.Some(target) => CloneValueCounted(target, self.aliasCountBox, aliasLine, depth)
-			.None => .Err(FormatLineErr(aliasLine, "unknown alias '*" + name + "'"))
-		}
-	}
-
-	// --- Quoted Strings ---
-
-	fun ParseHexEscapeCode(var self, digits: I64) -> I64 ! YamlError {
-		if self.pos + digits > self.src.Len() {
-			return .Err(FormatLineErr(self.line, "incomplete hex escape sequence in double-quoted string"))
-		}
-		var code: I64 = 0
-		var i = 0
-		for i < digits {
-			let hv = HexVal(self.src.ByteAt(self.pos + i))
-			if hv < 0 {
-				return .Err(FormatLineErr(self.line, "invalid hex digit in string escape sequence"))
-			}
-			code = (code << 4) | hv
-			i += 1
-		}
-		self.AdvanceCount(digits)
-		.Ok(code)
-	}
-
-	fun ConsumeFoldedQuotedNewlines(var self, minIndent: I64, sb: StringBuilder) -> Bool ! YamlError {
-		// Current byte at self.pos is '\n'.
-		self.AdvanceByte() // consume first '\n'
-		var emptyLines = 0
-		for self.pos < self.src.Len() {
-			if IsDocMarkerAt(self.src, self.pos) {
-				return .Err(FormatLineErr(self.line, "unterminated quoted string before document marker"))
-			}
-			var spaces = 0
-			for self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b' ' {
-				self.AdvanceByte()
-				spaces += 1
-			}
-			if self.pos >= self.src.Len() {
-				break
-			}
-			let b = self.src.ByteAt(self.pos)
-			if b == b'\t' && minIndent >= 0 && spaces <= minIndent {
-				// Check if rest of line is blank; otherwise tab used inside required block indent prefix.
-				var q = self.pos
-				for q < self.src.Len() && IsHorizWs(self.src.ByteAt(q)) {
-					q += 1
-				}
-				if q < self.src.Len() && self.src.ByteAt(q) != b'\n' {
-					return .Err(FormatLineErr(self.line, "tab character '\\t' cannot be used for indentation"))
-				}
-			}
-			for self.pos < self.src.Len() && IsHorizWs(self.src.ByteAt(self.pos)) {
-				self.AdvanceByte()
-			}
-			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'\n' {
-				emptyLines += 1
-				self.AdvanceByte()
-				continue
-			}
-			if minIndent >= 0 && spaces <= minIndent {
-				return .Err(FormatLineErr(self.line, "multiline quoted scalar is insufficiently indented"))
-			}
-			break
-		}
-		if emptyLines == 0 {
-			sb.AppendByte(b' ')
-		} else {
-			AppendNewlines(sb, emptyLines)
-		}
-		.Ok(true)
-	}
-
-	fun ParseSingleQuoted(var self, minIndent: I64) -> String ! YamlError {
-		let startLine = self.line
-		let s = self.src
-		let n = s.Len()
-		let contentStart = self.pos + 1
-		var stop = contentStart
-		fixed (s) {
-			// SAFETY: `s` is pinned by `fixed`; `contentStart` is in `[0, n]`.
-			unsafe {
-				stop = ScanSingleQuotedSimdPtr(s.AsPtr(), contentStart, n)
+		if let .Some(active) = self.activeAnchors {
+			if active.Has(name) {
+				return .Err(FormatLineErr(aliasLine, "cyclic alias reference '*" + name + "' is not supported"))
 			}
 		}
-		if stop < n && s.ByteAt(stop) == b'\'' {
-			if !(n - stop >= 2 && s.ByteAt(stop + 1) == b'\'') {
-				self.col += stop + 1 - self.pos
-				self.pos = stop + 1
-				return .Ok(s.Slice(contentStart, stop))
+		if let .Some(anchors) = self.anchors {
+			if let .Some(target) = anchors.Get(name) {
+				return self.CloneAliasValue(target, aliasLine, depth)
 			}
 		}
-		self.AdvanceByte() // '\''
-		let sb = StringBuilder.WithCapacity(32)
-		self.ParseSingleQuotedBody(startLine, minIndent, sb)
-	}
-
-	fun ParseSingleQuotedBody(var self, startLine: I64, minIndent: I64, sb: StringBuilder) -> String ! YamlError {
-		var segStart = self.pos
-		for self.pos < self.src.Len() {
-			let b = self.src.ByteAt(self.pos)
-			if b == b'\'' {
-				sb.Append(self.src.Slice(segStart, self.pos))
-				self.AdvanceByte()
-				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'\'' {
-					sb.AppendByte(b'\'')
-					self.AdvanceByte()
-					segStart = self.pos
-					continue
-				}
-				return .Ok(sb.Build())
-			}
-			if b == b'\n' {
-				var trimEnd = self.pos
-				for trimEnd > segStart && IsHorizWs(self.src.ByteAt(trimEnd - 1)) {
-					trimEnd -= 1
-				}
-				sb.Append(self.src.Slice(segStart, trimEnd))
-				_ = try self.ConsumeFoldedQuotedNewlines(minIndent, sb)
-				segStart = self.pos
-				continue
-			}
-			self.AdvanceByte()
-		}
-		.Err(FormatLineErr(startLine, "unterminated single-quoted string"))
+		.Err(FormatLineErr(aliasLine, "unknown alias '*" + name + "'"))
 	}
 }

@@ -11,7 +11,7 @@ def YamlParser {
 			var stop = segStart
 			var trimEnd = segStart
 			fixed (s) {
-				// SAFETY: `s` is pinned by `fixed`; `segStart` is in `[0, n]`.
+				// SAFETY: `s` is pinned for `fixed`; `segStart` is in `[0, n]` and `sp` is valid for `[0, n)`.
 				unsafe {
 					let sp = s.AsPtr()
 					stop = ScanFlowPlainSimdPtr(sp, segStart, n)
@@ -48,7 +48,7 @@ def YamlParser {
 			var errKind: I64 = 0 // 1=doc marker, 2=tab indent
 
 			fixed (s) {
-				// SAFETY: `s` is pinned by `fixed`; `p` stays within `[0, n]`.
+				// SAFETY: `s` is pinned for `fixed`; `sp` is valid for `[0, n)` and every offset read checks bounds against `n`.
 				unsafe {
 					let sp = s.AsPtr()
 					for p < n {
@@ -181,6 +181,13 @@ def YamlParser {
 			return .Ok(FlowNodeResult{ val: ResolvePlainScalar(raw); isJsonLike: false })
 		}
 
+		self.ParseAnnotatedFlowNode(minIndent, depth, nodeLine)
+	}
+
+	@Cold
+	fun ParseAnnotatedFlowNode(var self, minIndent: I64, depth: I64, nodeLine: I64) -> FlowNodeResult ! YamlError {
+		let s = self.src
+		let n = s.Len()
 		let props = try self.ParseNodeProps(true)
 		_ = try self.StartAnchor(props.anchor, nodeLine)
 		_ = try self.SkipFlowWsAndComments(minIndent)
@@ -353,7 +360,7 @@ def YamlParser {
 				}
 				_ = try self.ApplyMergeValue(entryVal, ms, entryLine)
 			} else {
-				if explicit.Has(keyStr) {
+				if explicit.Len() > 0 && explicit.Has(keyStr) {
 					return .Err(FormatLineErr(entryLine, "duplicate mapping key '" + keyStr + "'"))
 				}
 				explicit.Set(keyStr, entryVal)

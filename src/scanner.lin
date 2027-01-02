@@ -1,4 +1,125 @@
+// --- Quoted Strings & Block Scalars (`|` and `>`) ---
+
 def YamlParser {
+	fun ParseHexEscapeCode(var self, digits: I64) -> I64 ! YamlError {
+		if self.pos + digits > self.src.Len() {
+			return .Err(FormatLineErr(self.line, "incomplete hex escape sequence in double-quoted string"))
+		}
+		var code: I64 = 0
+		var i = 0
+		for i < digits {
+			let hv = HexVal(self.src.ByteAt(self.pos + i))
+			if hv < 0 {
+				return .Err(FormatLineErr(self.line, "invalid hex digit in string escape sequence"))
+			}
+			code = (code << 4) | hv
+			i += 1
+		}
+		self.AdvanceCount(digits)
+		.Ok(code)
+	}
+
+	fun ConsumeFoldedQuotedNewlines(var self, minIndent: I64, sb: StringBuilder) -> Bool ! YamlError {
+		// Current byte at self.pos is '\n'.
+		self.AdvanceByte() // consume first '\n'
+		var emptyLines = 0
+		for self.pos < self.src.Len() {
+			if IsDocMarkerAt(self.src, self.pos) {
+				return .Err(FormatLineErr(self.line, "unterminated quoted string before document marker"))
+			}
+			var spaces = 0
+			for self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b' ' {
+				self.AdvanceByte()
+				spaces += 1
+			}
+			if self.pos >= self.src.Len() {
+				break
+			}
+			let b = self.src.ByteAt(self.pos)
+			if b == b'\t' && minIndent >= 0 && spaces <= minIndent {
+				var q = self.pos
+				for q < self.src.Len() && IsHorizWs(self.src.ByteAt(q)) {
+					q += 1
+				}
+				if q < self.src.Len() && self.src.ByteAt(q) != b'\n' {
+					return .Err(FormatLineErr(self.line, "tab character '\\t' cannot be used for indentation"))
+				}
+			}
+			for self.pos < self.src.Len() && IsHorizWs(self.src.ByteAt(self.pos)) {
+				self.AdvanceByte()
+			}
+			if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'\n' {
+				emptyLines += 1
+				self.AdvanceByte()
+				continue
+			}
+			if minIndent >= 0 && spaces <= minIndent {
+				return .Err(FormatLineErr(self.line, "multiline quoted scalar is insufficiently indented"))
+			}
+			break
+		}
+		if emptyLines == 0 {
+			sb.AppendByte(b' ')
+		} else {
+			AppendNewlines(sb, emptyLines)
+		}
+		.Ok(true)
+	}
+
+	fun ParseSingleQuoted(var self, minIndent: I64) -> String ! YamlError {
+		let startLine = self.line
+		let s = self.src
+		let n = s.Len()
+		let contentStart = self.pos + 1
+		var stop = contentStart
+		fixed (s) {
+			// SAFETY: `s` is pinned for `fixed`; `contentStart` is in `[0, n]` and `s.AsPtr()` is valid for `[0, n)`.
+			unsafe {
+				stop = ScanSingleQuotedSimdPtr(s.AsPtr(), contentStart, n)
+			}
+		}
+		if stop < n && s.ByteAt(stop) == b'\'' {
+			if !(n - stop >= 2 && s.ByteAt(stop + 1) == b'\'') {
+				self.col += stop + 1 - self.pos
+				self.pos = stop + 1
+				return .Ok(s.Slice(contentStart, stop))
+			}
+		}
+		self.AdvanceByte() // '\''
+		let sb = StringBuilder.WithCapacity(32)
+		self.ParseSingleQuotedBody(startLine, minIndent, sb)
+	}
+
+	fun ParseSingleQuotedBody(var self, startLine: I64, minIndent: I64, sb: StringBuilder) -> String ! YamlError {
+		var segStart = self.pos
+		for self.pos < self.src.Len() {
+			let b = self.src.ByteAt(self.pos)
+			if b == b'\'' {
+				sb.Append(self.src.Slice(segStart, self.pos))
+				self.AdvanceByte()
+				if self.pos < self.src.Len() && self.src.ByteAt(self.pos) == b'\'' {
+					sb.AppendByte(b'\'')
+					self.AdvanceByte()
+					segStart = self.pos
+					continue
+				}
+				return .Ok(sb.Build())
+			}
+			if b == b'\n' {
+				var trimEnd = self.pos
+				for trimEnd > segStart && IsHorizWs(self.src.ByteAt(trimEnd - 1)) {
+					trimEnd -= 1
+				}
+				sb.Append(self.src.Slice(segStart, trimEnd))
+				_ = try self.ConsumeFoldedQuotedNewlines(minIndent, sb)
+				segStart = self.pos
+				continue
+			}
+			self.AdvanceByte()
+		}
+		.Err(FormatLineErr(startLine, "unterminated single-quoted string"))
+	}
+
 	fun ParseDoubleQuoted(var self, minIndent: I64) -> String ! YamlError {
 		let startLine = self.line
 		let s = self.src
@@ -7,7 +128,7 @@ def YamlParser {
 		let contentStart = self.pos + 1
 		var stop = contentStart
 		fixed (s) {
-			// SAFETY: `s` is pinned by `fixed`; `contentStart` is in `[0, n]`.
+			// SAFETY: `s` is pinned for `fixed`; `contentStart` is in `[0, n]` and `s.AsPtr()` is valid for `[0, n)`.
 			unsafe {
 				stop = ScanDoubleQuotedSimdPtr(s.AsPtr(), contentStart, n)
 			}
@@ -324,7 +445,7 @@ def YamlParser {
 			var lineEnd = textStart
 			let srcRef = self.src
 			fixed (srcRef) {
-				// SAFETY: `srcRef` is pinned by `fixed`; `textStart` is in `[0, n]`.
+				// SAFETY: `srcRef` is pinned for `fixed`; `textStart` is in `[0, n]` and `srcRef.AsPtr()` is valid for `[0, n)`.
 				unsafe {
 					lineEnd = FindByteSimdPtr(srcRef.AsPtr(), textStart, n, b'\n')
 				}
